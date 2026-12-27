@@ -251,6 +251,26 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
     assert.strictEqual(res.headers["location"], `https://[::1]:${HTTPS_PORT}/`)
   })
 
+  void it("rejects invalid hosts and request targets in the redirect server", async () => {
+    app = createServer()
+    await app.redirect(HTTP_PORT, HTTPS_PORT)
+
+    const badHost = await makeRequest("/", false, HTTP_PORT, { host: "evil.example/path" })
+    assert.strictEqual(badHost.statusCode, 400)
+
+    const absolute = await makeRequest("http://localhost/a?x=1", false, HTTP_PORT)
+    assert.strictEqual(absolute.statusCode, 400)
+  })
+
+  void it("uses 308 for non-GET redirects to preserve the method", async () => {
+    app = createServer()
+    await app.redirect(HTTP_PORT, HTTPS_PORT)
+
+    const res = await makeRequest("/submit", false, HTTP_PORT, {}, "POST")
+    assert.strictEqual(res.statusCode, 308)
+    assert.strictEqual(res.headers["location"], `https://localhost:${HTTPS_PORT}/submit`)
+  })
+
   void it("doesn't install an uncaughtException handler when imported", async () => {
     const listenersBefore = process.listenerCount("uncaughtException")
     await import(`../src/index.ts?t=${Date.now()}`)

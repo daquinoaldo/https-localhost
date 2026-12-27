@@ -87,15 +87,26 @@ export function createServer({
         await closeServer(app.http)
       }
       const server = http.createServer((req, res) => {
-        const reqHost = req.headers.host ?? domain
-        // Strip the http port from the Host without touching an unrelated
-        // occurrence (e.g. inside an IPv6 literal) and handle hosts without
-        // a port.
-        const colonIndex = reqHost.lastIndexOf(":")
-        const hasPort = colonIndex > reqHost.lastIndexOf("]")
-        const bareHost = hasPort ? reqHost.slice(0, colonIndex) : reqHost
-        res.writeHead(301, {
-          Location: `https://${bareHost}${httpsPort !== 443 ? `:${httpsPort}` : ""}${req.url ?? ""}`,
+        const reqHost = req.headers.host
+        let bareHost = domain
+        if (reqHost !== undefined && reqHost !== "") {
+          const match = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/u.exec(reqHost)
+          if (match === null || (match[2] !== undefined && Number(match[2]) > 65535)) {
+            res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
+            res.end("Bad request.")
+            return
+          }
+          bareHost = match[1] ?? domain
+        }
+        const reqUrl = req.url ?? "/"
+        if (!reqUrl.startsWith("/") || reqUrl.startsWith("//")) {
+          res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
+          res.end("Bad request.")
+          return
+        }
+        const status = req.method === "GET" || req.method === "HEAD" ? 301 : 308
+        res.writeHead(status, {
+          Location: `https://${bareHost}${httpsPort !== 443 ? `:${httpsPort}` : ""}${reqUrl}`,
         })
         res.end()
       })
