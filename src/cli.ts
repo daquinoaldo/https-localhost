@@ -36,9 +36,9 @@ Options:
   -H, --host <host>        Host/domain for SSL cert (default: localhost or HOST env)
       --bind <address>     Address to bind (default: localhost or BIND env)
       --cors               Enable permissive CORS headers (default: CORS env)
-      --cert-path <path>   Directory to store/find certificates (default: CERT_PATH env)
+      --cert-path <path>   Read supplied localhost.key and localhost.crt from this directory (default: CERT_PATH env)
       --reinstall          Force reinstall of certificates (default: REINSTALL env)
-      --proxy <url>        Proxy requests to the given http(s) URL (default: PROXY_TARGET env)
+      --proxy <url>        Proxy requests to the given http(s) origin (default: PROXY_TARGET env)
   -h, --help               Display help
 `)
   process.exit(0)

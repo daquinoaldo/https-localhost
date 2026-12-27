@@ -59,6 +59,9 @@ void describe("env", () => {
   void it("rejects invalid proxy targets", () => {
     assert.throws(() => envSchema.parse({ PROXY_TARGET: "not-a-url" }))
     assert.throws(() => envSchema.parse({ PROXY_TARGET: "ftp://localhost:3000" }))
+    assert.throws(() => envSchema.parse({ PROXY_TARGET: "http://localhost:3000/?" }))
+    assert.throws(() => envSchema.parse({ PROXY_TARGET: "http://localhost:3000/#" }))
+    assert.throws(() => envSchema.parse({ PROXY_TARGET: "http://localhost:3000/a/.." }))
   })
 
   void it("accepts http and https proxy targets", () => {
@@ -69,6 +72,10 @@ void describe("env", () => {
     assert.strictEqual(
       envSchema.parse({ PROXY_TARGET: "https://example.com" }).PROXY_TARGET,
       "https://example.com",
+    )
+    assert.strictEqual(
+      envSchema.parse({ PROXY_TARGET: "HTTP://localhost:3000" }).PROXY_TARGET,
+      "HTTP://localhost:3000",
     )
   })
 })

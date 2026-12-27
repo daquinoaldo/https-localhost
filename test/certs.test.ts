@@ -6,6 +6,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 
 import { generate, getCerts } from "../src/certs.ts"
+import mkcertRelease from "../src/mkcert-release.ts"
 import { TEST_CERT_PATH } from "./helpers.ts"
 
 function runRemove(appDataRoot: string): ReturnType<typeof spawnSync> {
@@ -81,10 +82,83 @@ void describe("certs", { timeout: 300000 }, () => {
       fs.writeFileSync(path.join(cache, "localhost.key"), "KEY")
       fs.writeFileSync(path.join(cache, "mkcert-v1.4.4-darwin-arm64"), "BIN")
       fs.writeFileSync(path.join(cache, "unrelated.txt"), "KEEP")
+      fs.writeFileSync(path.join(cache, "unrelated.crt"), "KEEP")
+      fs.writeFileSync(path.join(cache, "unrelated.key"), "KEEP")
+      fs.writeFileSync(path.join(cache, "mkcert-v1.4.4-not-a-binary"), "KEEP")
 
       const result = runRemove(appDataRoot)
       assert.strictEqual(result.status, 0, String(result.stderr))
-      assert.deepStrictEqual(fs.readdirSync(cache), ["unrelated.txt"])
+      assert.deepStrictEqual(fs.readdirSync(cache).sort(), [
+        "mkcert-v1.4.4-not-a-binary",
+        "unrelated.crt",
+        "unrelated.key",
+        "unrelated.txt",
+      ])
+    } finally {
+      fs.rmSync(appDataRoot, { recursive: true, force: true })
+    }
+  })
+
+  void it("removes generated files recorded in the ownership manifest", () => {
+    const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-appdata-"))
+    const cache = path.join(appDataRoot, "https-localhost")
+    try {
+      fs.mkdirSync(cache)
+      fs.writeFileSync(path.join(cache, "custom.local.crt"), "CERT")
+      fs.writeFileSync(path.join(cache, "custom.local.key"), "KEY")
+      fs.writeFileSync(
+        path.join(cache, ".https-localhost-owned"),
+        "custom.local.crt\ncustom.local.key\n",
+      )
+
+      const result = runRemove(appDataRoot)
+      assert.strictEqual(result.status, 0, String(result.stderr))
+      assert.strictEqual(fs.existsSync(cache), false)
+    } finally {
+      fs.rmSync(appDataRoot, { recursive: true, force: true })
+    }
+  })
+
+  void it("rejects obsolete remove path arguments without touching the cache", () => {
+    const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-appdata-"))
+    const cache = path.join(appDataRoot, "https-localhost")
+    try {
+      fs.mkdirSync(cache)
+      fs.writeFileSync(path.join(cache, "localhost.crt"), "CERT")
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          'import { remove } from "./src/certs.ts"; remove("/tmp/custom")',
+        ],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, APPDATA: appDataRoot },
+          encoding: "utf8",
+        },
+      )
+      assert.notStrictEqual(result.status, 0)
+      assert.strictEqual(fs.readFileSync(path.join(cache, "localhost.crt"), "utf8"), "CERT")
+    } finally {
+      fs.rmSync(appDataRoot, { recursive: true, force: true })
+    }
+  })
+
+  void it("refuses a symlinked generation directory without modifying its target", async () => {
+    const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-appdata-"))
+    const target = path.join(appDataRoot, "target")
+    const cache = path.join(appDataRoot, "https-localhost")
+    try {
+      fs.mkdirSync(target)
+      const arch = process.arch === "x64" ? "amd64" : process.arch
+      const platform = process.platform === "win32" ? "windows" : process.platform
+      const binaryName = `mkcert-${mkcertRelease.version}-${platform}-${arch}${process.platform === "win32" ? ".exe" : ""}`
+      fs.writeFileSync(path.join(target, binaryName), "KEEP")
+      fs.symlinkSync(target, cache, "dir")
+
+      await assert.rejects(generate({ appDataPath: cache }), /not a regular directory/u)
+      assert.strictEqual(fs.readFileSync(path.join(target, binaryName), "utf8"), "KEEP")
     } finally {
       fs.rmSync(appDataRoot, { recursive: true, force: true })
     }

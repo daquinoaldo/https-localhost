@@ -94,6 +94,17 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
       range: "bytes=999999-",
     })
     assert.strictEqual(invalid.statusCode, 416)
+
+    const head = await makeRequest("/static.html", true, HTTPS_PORT, { range: "bytes=0-3" }, "HEAD")
+    assert.strictEqual(head.statusCode, 200)
+    assert.strictEqual(Number(head.headers["content-length"]), content.length)
+
+    const ifRange = await makeRequest("/static.html", true, HTTPS_PORT, {
+      "if-range": '"stale"',
+      range: "bytes=0-3",
+    })
+    assert.strictEqual(ifRange.statusCode, 200)
+    assert.strictEqual(ifRange.data, content.toString())
   })
 
   void it("redirects directory requests to a trailing slash and serves its index", async () => {
@@ -103,6 +114,11 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
     const res = await makeRequest("/sub")
     assert.strictEqual(res.statusCode, 301)
     assert.strictEqual(res.headers["location"], "/sub/")
+    assert.strictEqual(res.headers["cache-control"], "no-store")
+
+    const emptyQuery = await makeRequest("/sub?")
+    assert.strictEqual(emptyQuery.statusCode, 301)
+    assert.strictEqual(emptyQuery.headers["location"], "/sub/?")
 
     const index = await makeRequest("/sub/")
     assert.strictEqual(index.statusCode, 200)

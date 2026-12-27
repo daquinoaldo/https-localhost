@@ -1,6 +1,6 @@
 # HTTPS server running on localhost
 
-Run a server on localhost with a locally-trusted SSL certificate. Serve static files, proxy an existing server, define your own routes, or import it as a module in your project.
+Run a local development server on localhost with a locally-trusted SSL certificate. Serve static files, proxy an existing server, or import it as a module in your project.
 
 The certificate is provided by [mkcert](https://github.com/FiloSottile/mkcert). It automatically creates and installs a local CA in the system and browser root stores, and uses it to generate certificates that your machine trusts. **These are not valid certificates, they are for development only, and will only work in your machine.**
 
@@ -29,7 +29,7 @@ Usage notes:
   - `--cors`: enable permissive CORS headers (`CORS`)
   - `--cert-path <path>`: read supplied `localhost.key` and `localhost.crt` from this directory (`CERT_PATH`)
   - `--reinstall`: force certificate re-generation (`REINSTALL=true`)
-  - `--proxy <url>`: proxy all requests to the given http(s) URL (`PROXY_TARGET`)
+  - `--proxy <url>`: proxy all requests to the given http(s) origin (`PROXY_TARGET`)
   - `-h, --help`: display help
 - Specifying a port number prevents HTTP to HTTPS redirect.
 

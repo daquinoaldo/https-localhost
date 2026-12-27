@@ -96,12 +96,22 @@ function writeResponseHead(
   socket.write(`${head}\r\n`)
 }
 
+function hasOriginSyntax(target: string): boolean {
+  const schemeSeparator = target.indexOf("://")
+  if (schemeSeparator === -1) return false
+  const authorityAndPath = target.slice(schemeSeparator + 3)
+  if (authorityAndPath.includes("?") || authorityAndPath.includes("#")) return false
+  const pathStart = authorityAndPath.indexOf("/")
+  return pathStart === -1 || pathStart === authorityAndPath.length - 1
+}
+
 export function parseProxyTarget(target: string): URL {
   const url = new URL(target)
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`Unsupported proxy protocol: ${url.protocol}. Use http or https.`)
   }
   if (
+    !hasOriginSyntax(target) ||
     url.username !== "" ||
     url.password !== "" ||
     url.pathname !== "/" ||

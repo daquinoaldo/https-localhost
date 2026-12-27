@@ -14,6 +14,14 @@ function mime(filePath: string): string {
     : "application/octet-stream"
 }
 
+function isWithin(root: string, target: string): boolean {
+  const relative = path.relative(root, target)
+  return (
+    relative === "" ||
+    (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))
+  )
+}
+
 function sanitize(staticPath: string, urlPath: string): string | null {
   const base = path.resolve(staticPath)
   let decoded: string
@@ -23,7 +31,7 @@ function sanitize(staticPath: string, urlPath: string): string | null {
     return null
   }
   const resolved = path.resolve(base, `.${path.posix.normalize(`/${decoded}`)}`)
-  if (resolved !== base && !resolved.startsWith(`${base}${path.sep}`)) return null
+  if (!isWithin(base, resolved)) return null
   return resolved
 }
 
@@ -64,7 +72,7 @@ function confine(root: string, target: string): string | null {
   try {
     const realRoot = fs.realpathSync(root)
     const realTarget = fs.realpathSync(target)
-    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${path.sep}`)) return null
+    if (!isWithin(realRoot, realTarget)) return null
     return realTarget
   } catch {
     return null
@@ -76,6 +84,7 @@ function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse)
   try {
     const fallback = confine(staticPath, path.join(staticPath, DEFAULT_404))
     if (fallback === null) throw new Error("404 page is outside the static root")
+    if (!fs.statSync(fallback).isFile()) throw new Error("404 page is not a file")
     fd = fs.openSync(fallback, "r")
     if (!fs.fstatSync(fd).isFile()) throw new Error("404 page is not a file")
     const content = req.method === "HEAD" ? undefined : fs.readFileSync(fd)
@@ -145,6 +154,7 @@ function serveFile(
           if (read === 0) break
           offset += read
         }
+        if (offset !== length) return false
         body = body.subarray(0, offset)
       } catch {
         return false
@@ -192,7 +202,7 @@ export function createStaticHandler(staticPath: string): RequestListener {
     }
     const queryIndex = url.indexOf("?")
     const urlPath = queryIndex === -1 ? url : url.slice(0, queryIndex)
-    const query = queryIndex === -1 ? "" : url.slice(queryIndex + 1)
+    const querySuffix = queryIndex === -1 ? "" : url.slice(queryIndex)
     const filePath = sanitize(staticPath, urlPath)
     if (filePath === null) {
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
@@ -213,13 +223,13 @@ export function createStaticHandler(staticPath: string): RequestListener {
     }
     if (stat.isDirectory()) {
       if (!urlPath.endsWith("/")) {
-        const location = `${urlPath}/${query === "" ? "" : `?${query}`}`
+        const location = `${urlPath}/${querySuffix}`
         if (!/^\/(?!\/)[\x20-\x7e]*$/u.test(location)) {
           res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
           res.end("Bad request.")
           return
         }
-        res.writeHead(301, { Location: location })
+        res.writeHead(301, { "Cache-Control": "no-store", Location: location })
         res.end()
         return
       }
@@ -254,7 +264,9 @@ export function createStaticHandler(staticPath: string): RequestListener {
       serve404(staticPath, req, res)
       return
     }
-    if (!serveFile(confined, req, res, req.headers.range)) {
+    const rangeHeader =
+      req.method === "GET" && req.headers["if-range"] === undefined ? req.headers.range : undefined
+    if (!serveFile(confined, req, res, rangeHeader)) {
       if (!res.headersSent) serve404(staticPath, req, res)
     }
   }

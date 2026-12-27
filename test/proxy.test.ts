@@ -164,6 +164,9 @@ void describe("proxy", { timeout: 300000 }, () => {
     for (const target of [
       "http://localhost:3000/api",
       "http://localhost:3000/?x=1",
+      "http://localhost:3000/?",
+      "http://localhost:3000/#",
+      "http://localhost:3000/a/..",
       "http://user:pass@localhost:3000",
     ]) {
       app = createServer()

@@ -10,6 +10,7 @@ import mkcertRelease from "./mkcert-release.ts"
 
 const DEFAULT_CERT_PATH = getAppDataPath("https-localhost")
 const DEFAULT_DOMAIN = "localhost"
+const OWNED_FILES_MANIFEST = ".https-localhost-owned"
 
 export type CertificatePair = {
   key: Buffer
@@ -203,7 +204,17 @@ async function generateOnce({
   const directory = path.resolve(appDataPath)
   console.info("Generating certificates...")
   console.log(`Certificates path: ${directory}. Never modify nor share this files.`)
-  if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true })
+  let directoryStat: fs.Stats | undefined
+  try {
+    directoryStat = fs.lstatSync(directory)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+  }
+  if (directoryStat === undefined) {
+    fs.mkdirSync(directory, { recursive: true })
+  } else if (directoryStat.isSymbolicLink() || !directoryStat.isDirectory()) {
+    throw new Error(`Refusing to generate certificates in ${directory}: not a regular directory.`)
+  }
   const binary = getBinary()
   const exePath = path.join(directory, binary.name)
   const cached = isValidCachedExecutable(exePath, binary.sha256)
@@ -216,7 +227,9 @@ async function generateOnce({
       binary.sha256,
     )
   }
+  recordOwnedFiles(directory, [binary.name])
   await runMkcert({ appDataPath: directory, exe: binary.name, domain })
+  recordOwnedFiles(directory, [`${domain}.crt`, `${domain}.key`])
   console.log("Certificates generated, installed and trusted. Ready to go!")
 }
 
@@ -277,11 +290,39 @@ export async function getCerts({
   }
 }
 
-function isPackageOwnedFile(file: string): boolean {
-  return file.endsWith(".crt") || file.endsWith(".key") || /^mkcert-v\d+\.\d+\.\d+-/u.test(file)
+const MANAGED_BINARY_NAMES = new Set(Object.values(mkcertRelease.assets).map(asset => asset.name))
+
+function readOwnedFiles(directory: string): Set<string> | null {
+  try {
+    const content = fs.readFileSync(path.join(directory, OWNED_FILES_MANIFEST), "utf8")
+    return new Set(content.split("\n").filter(file => file !== "" && path.basename(file) === file))
+  } catch {
+    return null
+  }
 }
 
-export function remove(): void {
+function recordOwnedFiles(directory: string, files: string[]): void {
+  fs.appendFileSync(path.join(directory, OWNED_FILES_MANIFEST), `${files.join("\n")}\n`, {
+    mode: 0o600,
+  })
+}
+
+function isPackageOwnedFile(file: string, ownedFiles: Set<string> | null): boolean {
+  return (
+    file === OWNED_FILES_MANIFEST ||
+    ownedFiles?.has(file) === true ||
+    MANAGED_BINARY_NAMES.has(file) ||
+    file === `${DEFAULT_DOMAIN}.crt` ||
+    file === `${DEFAULT_DOMAIN}.key`
+  )
+}
+
+export function remove(...unexpected: never[]): void {
+  if (unexpected.length > 0) {
+    throw new Error(
+      "remove() no longer accepts a path; it only cleans the managed certificate cache.",
+    )
+  }
   let stat: fs.Stats
   try {
     stat = fs.lstatSync(DEFAULT_CERT_PATH)
@@ -294,8 +335,9 @@ export function remove(): void {
       `Refusing to remove certificates from ${DEFAULT_CERT_PATH}: not a regular directory.`,
     )
   }
+  const ownedFiles = readOwnedFiles(DEFAULT_CERT_PATH)
   for (const file of fs.readdirSync(DEFAULT_CERT_PATH)) {
-    if (!isPackageOwnedFile(file)) continue
+    if (!isPackageOwnedFile(file, ownedFiles)) continue
     const filePath = path.join(DEFAULT_CERT_PATH, file)
     if (fs.lstatSync(filePath).isFile()) fs.unlinkSync(filePath)
   }
