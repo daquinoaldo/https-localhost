@@ -1,5 +1,7 @@
 import assert from "node:assert"
 import fs from "node:fs"
+import http from "node:http"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, it } from "node:test"
@@ -230,6 +232,51 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
     const res = await makeRequest("/", false, HTTP_PORT, { host: "[::1]:8080" })
     assert.strictEqual(res.statusCode, 301)
     assert.strictEqual(res.headers["location"], `https://[::1]:${HTTPS_PORT}/`)
+  })
+
+  void it("serializes concurrent listen calls", async () => {
+    app = createServer()
+    const [first, second] = await Promise.all([app.listen(0), app.listen(0)])
+    assert.strictEqual(first.listening, false)
+    assert.strictEqual(second.listening, true)
+    assert.strictEqual(app.server, second)
+  })
+
+  void it("keeps the previous server running when a replacement fails", async () => {
+    app = createServer()
+    await app.serve("test/fixtures", HTTPS_PORT)
+    const blocker = net.createServer()
+    await new Promise<void>(resolve => blocker.listen(0, () => resolve()))
+    const port = (blocker.address() as { port: number }).port
+    try {
+      await assert.rejects(app.listen(port))
+      const res = await makeRequest("/static.html")
+      assert.strictEqual(res.statusCode, 200)
+    } finally {
+      await new Promise<void>(resolve => blocker.close(() => resolve()))
+    }
+  })
+
+  void it("switches from proxy to static on a later serve call", async () => {
+    const upstream = http.createServer((_req, res) => {
+      res.end("proxied")
+    })
+    await new Promise<void>(resolve => upstream.listen(0, () => resolve()))
+    try {
+      app = createServer()
+      await app.proxy(
+        `http://localhost:${(upstream.address() as { port: number }).port}`,
+        HTTPS_PORT,
+      )
+      const proxied = await makeRequest("/static.html")
+      assert.strictEqual(proxied.data, "proxied")
+
+      await app.serve("test/fixtures", HTTPS_PORT)
+      const served = await makeRequest("/static.html")
+      assert.strictEqual(served.data, fs.readFileSync("test/fixtures/static.html", "utf8"))
+    } finally {
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
+    }
   })
 
   void it("doesn't install an uncaughtException handler when imported", async () => {
