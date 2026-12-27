@@ -3,9 +3,8 @@ import http from "node:http"
 import https from "node:https"
 import { afterEach, describe, it } from "node:test"
 
-import createServer from "../src/index.ts"
 import type { HttpsLocalhostApp } from "../src/index.ts"
-import { closeServer, getRootCA, HTTPS_PORT, makeRequest } from "./helpers.ts"
+import { closeServer, createServer, getRootCA, HTTPS_PORT, makeRequest } from "./helpers.ts"
 
 void describe("proxy", { timeout: 300000 }, () => {
   let app: HttpsLocalhostApp = createServer()

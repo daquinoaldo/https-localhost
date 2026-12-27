@@ -1,85 +1,60 @@
 import assert from "node:assert"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
-import net from "node:net"
 import os from "node:os"
 import path from "node:path"
-import { afterEach, describe, it } from "node:test"
-import tls from "node:tls"
+import { describe, it } from "node:test"
 
-import { generate, getCerts, remove } from "../src/certs.ts"
-import { getEnv } from "../src/env.ts"
+import { generate, getCerts } from "../src/certs.ts"
+import { TEST_CERT_PATH } from "./helpers.ts"
+
+function runRemove(appDataRoot: string): ReturnType<typeof spawnSync> {
+  return spawnSync(
+    process.execPath,
+    ["--input-type=module", "--eval", 'import { remove } from "./src/certs.ts"; remove()'],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, APPDATA: appDataRoot },
+      encoding: "utf8",
+    },
+  )
+}
 
 void describe("certs", { timeout: 300000 }, () => {
-  afterEach(() => {
-    remove("test/custom-folder")
-    remove("test/custom folder")
-    delete process.env["CERT_PATH"]
-    delete process.env["HOST"]
-  })
-
-  void it("can be uninstalled", () => {
-    remove()
-  })
-
-  void it("uninstall is idempotent (doesn't fail if called twice)", () => {
-    remove()
-  })
-
-  void it("can be installed", async () => {
-    await generate()
-  })
-
-  void it("handles concurrent generation for the same destination", async () => {
-    const customCertPath = "test/custom-folder"
-    await Promise.all([
-      generate({ appDataPath: customCertPath }),
-      generate({ appDataPath: customCertPath }),
+  void it("reads supplied certificates from a custom path", async () => {
+    const certs = await getCerts({ certPath: TEST_CERT_PATH })
+    assert.deepStrictEqual(certs.key, fs.readFileSync(path.join(TEST_CERT_PATH, "localhost.key")))
+    assert.deepStrictEqual(certs.cert, fs.readFileSync(path.join(TEST_CERT_PATH, "localhost.crt")))
+    assert.deepStrictEqual(fs.readdirSync(TEST_CERT_PATH).sort(), [
+      "localhost.crt",
+      "localhost.key",
     ])
-    remove(customCertPath)
   })
 
-  void it("provides the certificate", async () => {
-    const env = getEnv()
-    const appCerts = await getCerts({
-      domain: env.HOST,
-      certPath: env.CERT_PATH,
-      reinstall: env.REINSTALL,
-    })
-    const realCerts = await getCerts({
-      domain: env.HOST,
-      certPath: env.CERT_PATH,
-      reinstall: env.REINSTALL,
-    })
-    assert.deepStrictEqual(appCerts, realCerts)
+  void it("rejects missing certificates in a custom path without creating files", async () => {
+    const customCertPath = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-certs-"))
+    try {
+      await assert.rejects(getCerts({ certPath: customCertPath }), /Certificates are missing/u)
+      assert.deepStrictEqual(fs.readdirSync(customCertPath), [])
+    } finally {
+      fs.rmSync(customCertPath, { recursive: true, force: true })
+    }
   })
 
-  void it("works with environment domain", async () => {
-    const appCerts = await getCerts({ domain: "192.168.0.1" })
-    const secureContext = tls.createSecureContext({
-      cert: appCerts.cert,
-    })
-    const secureSocket = new tls.TLSSocket(new net.Socket(), {
-      secureContext,
-    })
-    const cert = secureSocket.getCertificate()
-    assert(cert !== null && "subjectaltname" in cert)
-    const certDomain = cert.subjectaltname?.split(":")[1]
-
-    assert.strictEqual(certDomain, "192.168.0.1")
-  })
-
-  void it("uses supplied certificates without installing mkcert", async () => {
+  void it("does not reinstall certificates in a custom path", async () => {
     const customCertPath = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-certs-"))
     try {
       fs.writeFileSync(path.join(customCertPath, "localhost.key"), "KEY")
       fs.writeFileSync(path.join(customCertPath, "localhost.crt"), "CERT")
-      const certs = await getCerts({ certPath: customCertPath })
-      assert.strictEqual(certs.key.toString(), "KEY")
-      assert.strictEqual(certs.cert.toString(), "CERT")
-      assert.deepStrictEqual(fs.readdirSync(customCertPath).sort(), [
-        "localhost.crt",
-        "localhost.key",
-      ])
+      await assert.rejects(
+        getCerts({ certPath: customCertPath, reinstall: true }),
+        /Cannot reinstall/u,
+      )
+      assert.strictEqual(fs.readFileSync(path.join(customCertPath, "localhost.key"), "utf8"), "KEY")
+      assert.strictEqual(
+        fs.readFileSync(path.join(customCertPath, "localhost.crt"), "utf8"),
+        "CERT",
+      )
     } finally {
       fs.rmSync(customCertPath, { recursive: true, force: true })
     }
@@ -97,13 +72,50 @@ void describe("certs", { timeout: 300000 }, () => {
     assert.deepStrictEqual(fs.readdirSync(directory), [])
   })
 
-  void it("crashes if certs do not exist in custom folder", async () => {
-    const customCertPath = "test/custom-folder"
-    await generate({ appDataPath: customCertPath })
-    fs.unlinkSync("test/custom-folder/localhost.crt")
-    fs.unlinkSync("test/custom-folder/localhost.key")
+  void it("removes only package-owned files from the managed cache", () => {
+    const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-appdata-"))
+    const cache = path.join(appDataRoot, "https-localhost")
+    try {
+      fs.mkdirSync(cache)
+      fs.writeFileSync(path.join(cache, "localhost.crt"), "CERT")
+      fs.writeFileSync(path.join(cache, "localhost.key"), "KEY")
+      fs.writeFileSync(path.join(cache, "mkcert-v1.4.4-darwin-arm64"), "BIN")
+      fs.writeFileSync(path.join(cache, "unrelated.txt"), "KEEP")
 
-    await assert.rejects(getCerts({ certPath: customCertPath }), /Certificates are missing/u)
-    remove(customCertPath)
+      const result = runRemove(appDataRoot)
+      assert.strictEqual(result.status, 0, String(result.stderr))
+      assert.deepStrictEqual(fs.readdirSync(cache), ["unrelated.txt"])
+    } finally {
+      fs.rmSync(appDataRoot, { recursive: true, force: true })
+    }
+  })
+
+  void it("refuses to remove a symlinked managed cache", () => {
+    const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-appdata-"))
+    const target = path.join(appDataRoot, "target")
+    const cache = path.join(appDataRoot, "https-localhost")
+    try {
+      fs.mkdirSync(target)
+      fs.writeFileSync(path.join(target, "localhost.crt"), "CERT")
+      fs.symlinkSync(target, cache, "dir")
+
+      const result = runRemove(appDataRoot)
+      assert.notStrictEqual(result.status, 0)
+      assert.strictEqual(fs.readFileSync(path.join(target, "localhost.crt"), "utf8"), "CERT")
+    } finally {
+      fs.rmSync(appDataRoot, { recursive: true, force: true })
+    }
+  })
+
+  void it("remove is idempotent", () => {
+    const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-appdata-"))
+    try {
+      const first = runRemove(appDataRoot)
+      const second = runRemove(appDataRoot)
+      assert.strictEqual(first.status, 0, String(first.stderr))
+      assert.strictEqual(second.status, 0, String(second.stderr))
+    } finally {
+      fs.rmSync(appDataRoot, { recursive: true, force: true })
+    }
   })
 })

@@ -3,14 +3,20 @@ import { spawn } from "node:child_process"
 import path from "node:path"
 import { describe, it } from "node:test"
 
-import { currentEnv } from "./helpers.ts"
+import { currentEnv, TEST_CERT_PATH } from "./helpers.ts"
+
+function cliEnv(): NodeJS.ProcessEnv {
+  const env = currentEnv()
+  env["CERT_PATH"] = TEST_CERT_PATH
+  return env
+}
 
 void describe("cli", () => {
   const cliPath = path.resolve("src/cli.ts")
 
   void it("CLI flags override environment", async () => {
     const fixtureDir = path.resolve("test/fixtures")
-    const env = currentEnv()
+    const env = cliEnv()
     env["PORT"] = "4447"
     const proc = spawn("node", [cliPath, "--port", "4448", fixtureDir], {
       env,
@@ -35,7 +41,7 @@ void describe("cli", () => {
 
   void it("exits with an error when --proxy and a path are both passed", async () => {
     const proc = spawn("node", [cliPath, "--proxy", "http://localhost:3000", "some-path"], {
-      env: currentEnv(),
+      env: cliEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     })
 
@@ -54,7 +60,7 @@ void describe("cli", () => {
 
   void it("reports invalid arguments without a stack trace", async () => {
     const proc = spawn("node", [cliPath, "--unknown-flag"], {
-      env: currentEnv(),
+      env: cliEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     })
 
@@ -74,7 +80,7 @@ void describe("cli", () => {
 
   void it("rejects extra static paths", async () => {
     const proc = spawn("node", [cliPath, "first-path", "second-path"], {
-      env: currentEnv(),
+      env: cliEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     })
 
@@ -92,7 +98,7 @@ void describe("cli", () => {
   })
 
   void it("rejects a static path when PROXY_TARGET is set", async () => {
-    const env = currentEnv()
+    const env = cliEnv()
     env["PROXY_TARGET"] = "http://localhost:3000"
     const proc = spawn("node", [cliPath, "some-path"], {
       env,
@@ -114,7 +120,7 @@ void describe("cli", () => {
 
   void it("prints help when --help is passed", async () => {
     const proc = spawn("node", [cliPath, "--help"], {
-      env: currentEnv(),
+      env: cliEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     })
 

@@ -244,6 +244,10 @@ function readCertificatePair(certPath: string, domain: string): CertificatePair 
   }
 }
 
+function isManagedCertPath(certPath: string): boolean {
+  return path.resolve(certPath) === path.resolve(DEFAULT_CERT_PATH)
+}
+
 export async function getCerts({
   domain = DEFAULT_DOMAIN,
   certPath = DEFAULT_CERT_PATH,
@@ -253,33 +257,52 @@ export async function getCerts({
   certPath?: string
   reinstall?: boolean
 } = {}): Promise<CertificatePair> {
+  const managed = isManagedCertPath(certPath)
+  if (reinstall && !managed) {
+    throw new Error(`Cannot reinstall certificates in a custom certificate path: ${certPath}`)
+  }
   if (reinstall) {
-    await generate({ appDataPath: certPath, domain })
-    return readCertificatePair(certPath, domain)
+    await generate({ appDataPath: DEFAULT_CERT_PATH, domain })
+    return readCertificatePair(DEFAULT_CERT_PATH, domain)
   }
   try {
     return readCertificatePair(certPath, domain)
-  } catch {
-    let executableExists = false
-    try {
-      executableExists = fs.existsSync(path.join(certPath, getBinary().name))
-    } catch {
-      executableExists = false
+  } catch (error) {
+    if (!managed) {
+      const missing = error instanceof Error ? error.message : String(error)
+      throw new Error(`Certificates are missing from the specified path: ${certPath} (${missing})`)
     }
-    if (certPath !== DEFAULT_CERT_PATH && executableExists) {
-      console.error(
-        `Cannot find localhost.key and localhost.crt in the specified path: ${certPath}`,
-      )
-      throw new Error(`Certificates are missing from the specified path: ${certPath}`)
-    }
-    await generate({ appDataPath: certPath, domain })
-    return readCertificatePair(certPath, domain)
+    await generate({ appDataPath: DEFAULT_CERT_PATH, domain })
+    return readCertificatePair(DEFAULT_CERT_PATH, domain)
   }
 }
 
-export function remove(appDataPath: string = DEFAULT_CERT_PATH): void {
-  if (fs.existsSync(appDataPath)) {
-    fs.readdirSync(appDataPath).forEach(file => fs.unlinkSync(path.join(appDataPath, file)))
-    fs.rmdirSync(appDataPath)
+function isPackageOwnedFile(file: string): boolean {
+  return file.endsWith(".crt") || file.endsWith(".key") || /^mkcert-v\d+\.\d+\.\d+-/u.test(file)
+}
+
+export function remove(): void {
+  let stat: fs.Stats
+  try {
+    stat = fs.lstatSync(DEFAULT_CERT_PATH)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(
+      `Refusing to remove certificates from ${DEFAULT_CERT_PATH}: not a regular directory.`,
+    )
+  }
+  for (const file of fs.readdirSync(DEFAULT_CERT_PATH)) {
+    if (!isPackageOwnedFile(file)) continue
+    const filePath = path.join(DEFAULT_CERT_PATH, file)
+    if (fs.lstatSync(filePath).isFile()) fs.unlinkSync(filePath)
+  }
+  try {
+    fs.rmdirSync(DEFAULT_CERT_PATH)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw error
   }
 }

@@ -79,7 +79,6 @@
     "test": "node --test-concurrency=1 --test test/*.test.ts",
     "test:pack": "node scripts/check-pack.mjs",
     "prepack": "pnpm build",
-    "preuninstall": "node dist/esm/certs-cli.js -u",
     "start": "node src/cli.ts"
   },
   "dependencies": {
