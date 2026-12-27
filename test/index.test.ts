@@ -251,6 +251,44 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
     assert.strictEqual(res.headers["location"], `https://[::1]:${HTTPS_PORT}/`)
   })
 
+  void it("preserves encoded directory paths and query strings on redirect", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-static-"))
+    try {
+      fs.mkdirSync(path.join(root, "two words"))
+      fs.writeFileSync(path.join(root, "two words", "index.html"), "spaced")
+      app = createServer()
+      await app.serve(root, HTTPS_PORT)
+
+      const res = await makeRequest("/two%20words?next=a%2Fb?tail=true")
+      assert.strictEqual(res.statusCode, 301)
+      assert.strictEqual(res.headers["location"], "/two%20words/?next=a%2Fb?tail=true")
+
+      const followed = await makeRequest(res.headers["location"] ?? "/")
+      assert.strictEqual(followed.statusCode, 200)
+      assert.strictEqual(followed.data, "spaced")
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  void it("does not serve a 404.html symlink outside the static root", async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-outside-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-static-"))
+    try {
+      fs.writeFileSync(path.join(outsideDir, "secret.txt"), "TOPSECRET")
+      fs.symlinkSync(path.join(outsideDir, "secret.txt"), path.join(root, "404.html"))
+      app = createServer()
+      await app.serve(root, HTTPS_PORT)
+
+      const res = await makeRequest("/missing")
+      assert.strictEqual(res.statusCode, 404)
+      assert.strictEqual(res.data, "Not found.")
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   void it("doesn't install an uncaughtException handler when imported", async () => {
     const listenersBefore = process.listenerCount("uncaughtException")
     await import(`../src/index.ts?t=${Date.now()}`)

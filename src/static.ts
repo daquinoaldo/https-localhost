@@ -47,7 +47,9 @@ function parseRange(header: string, size: number): { start: number; end: number 
 
 function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse): void {
   try {
-    const content = fs.readFileSync(path.join(staticPath, DEFAULT_404))
+    const fallback = confine(staticPath, path.join(staticPath, DEFAULT_404))
+    if (fallback === null) throw new Error("404 page is outside the static root")
+    const content = fs.readFileSync(fallback)
     res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" })
     if (req.method === "HEAD") {
       res.end()
@@ -154,8 +156,10 @@ export function createStaticHandler(staticPath: string): RequestListener {
       res.end("Bad request.")
       return
     }
-    const [urlPath, query = ""] = url.split("?")
-    const filePath = sanitize(staticPath, urlPath ?? "/")
+    const queryIndex = url.indexOf("?")
+    const urlPath = queryIndex === -1 ? url : url.slice(0, queryIndex)
+    const query = queryIndex === -1 ? "" : url.slice(queryIndex + 1)
+    const filePath = sanitize(staticPath, urlPath)
     if (filePath === null) {
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
       res.end("Forbidden.")
@@ -165,14 +169,8 @@ export function createStaticHandler(staticPath: string): RequestListener {
     try {
       const stat = fs.statSync(target)
       if (stat.isDirectory()) {
-        if (urlPath?.endsWith("/") !== true) {
-          // Re-encode the user-controlled path and only redirect when the
-          // result matches a strict same-site location shape: printable ASCII
-          // (percent-encoded) characters only, single root, never
-          // protocol-relative.
-          const location = encodeURI(
-            `/${(urlPath ?? "/").replace(/^\//u, "")}/${query === "" ? "" : `?${query}`}`,
-          )
+        if (!urlPath.endsWith("/")) {
+          const location = `${urlPath}/${query === "" ? "" : `?${query}`}`
           if (!/^\/(?!\/)[\x20-\x7e]*$/u.test(location)) {
             res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
             res.end("Bad request.")
@@ -185,6 +183,10 @@ export function createStaticHandler(staticPath: string): RequestListener {
         target = path.join(target, DEFAULT_INDEX)
       }
     } catch {
+      serve404(staticPath, req, res)
+      return
+    }
+    if (!fs.existsSync(target)) {
       serve404(staticPath, req, res)
       return
     }

@@ -58,8 +58,9 @@ void describe("edge cases", { timeout: 300000 }, () => {
   }
 
   void it("serves 404 for a directory without index.html", async () => {
-    const { code, stdout } = await spawnScenario("/sub/") // sub/ has no index? it does; empty scenario instead
+    const { code, stdout } = await spawnScenario("/empty/")
     assert.strictEqual(code, 0, `server crashed: ${stdout}`)
+    assert.match(stdout, /STATUS:404/)
   })
 
   void it("does not crash on malformed percent-encoding", async () => {
