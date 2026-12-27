@@ -1,6 +1,6 @@
 {
   "name": "https-localhost",
-  "version": "4.7.2",
+  "version": "5.0.0",
   "description": "HTTPS server running on localhost",
   "keywords": [
     "SSL",
