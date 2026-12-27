@@ -130,12 +130,34 @@ void describe("edge cases", { timeout: 300000 }, () => {
       upstream?.listen(15990, () => resolve())
     })
 
-    app = createServer()
+    app = createServer({ cors: true })
     await app.proxy("http://localhost:15990", HTTPS_PORT)
 
-    const res = await makeRequest("/any", true, HTTPS_PORT, {}, "OPTIONS")
+    const res = await makeRequest(
+      "/any",
+      true,
+      HTTPS_PORT,
+      { "access-control-request-method": "GET" },
+      "OPTIONS",
+    )
     assert.strictEqual(res.statusCode, 204)
     assert.strictEqual(res.headers["access-control-allow-origin"], "*")
+  })
+
+  void it("forwards a plain OPTIONS request to the proxy upstream", async () => {
+    upstream = http.createServer((req, res) => {
+      res.end(`upstream:${req.method}`)
+    })
+    await new Promise<void>(resolve => {
+      upstream?.listen(15992, () => resolve())
+    })
+
+    app = createServer()
+    await app.proxy("http://localhost:15992", HTTPS_PORT)
+
+    const res = await makeRequest("/any", true, HTTPS_PORT, {}, "OPTIONS")
+    assert.strictEqual(res.statusCode, 200)
+    assert.strictEqual(res.data, "upstream:OPTIONS")
   })
 
   void it("rejects POST to the static handler with 405", async () => {

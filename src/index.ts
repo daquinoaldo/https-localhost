@@ -29,12 +29,16 @@ export function createServer({
   domain = "localhost",
   certPath,
   reinstall,
+  bind = "localhost",
+  cors = false,
 }: {
   domain?: string
   certPath?: string
   reinstall?: boolean
+  bind?: string
+  cors?: boolean
 } = {}): HttpsLocalhostApp {
-  const router = createRouter()
+  const router = createRouter({ cors })
 
   // Listening errors (e.g. EADDRINUSE) must reject the caller's promise:
   // without an error listener Node emits them uncaught and the promise
@@ -42,6 +46,7 @@ export function createServer({
   function listenWithEvents(
     server: Server,
     port: number,
+    bindAddress: string,
     onUpgrade?: (req: IncomingMessage, socket: Duplex, head: Buffer) => void,
   ): Promise<Server> {
     server.on("error", error => {
@@ -50,7 +55,7 @@ export function createServer({
     if (onUpgrade !== undefined) server.on("upgrade", onUpgrade)
     return new Promise<Server>((resolve, reject) => {
       server.once("listenError", reject)
-      server.listen(port, () => {
+      server.listen(port, bindAddress, () => {
         server.removeListener("listenError", reject)
         resolve(server)
       })
@@ -65,7 +70,7 @@ export function createServer({
       }
       const certs = await getCerts({ domain, certPath, reinstall })
       const server = https.createServer(certs, router.handleRequest)
-      app.server = await listenWithEvents(server, port, router.proxyUpgradeHandler)
+      app.server = await listenWithEvents(server, port, bind, router.proxyUpgradeHandler)
       console.info(`Server running on port ${port}.`)
       return app.server
     },
@@ -94,7 +99,7 @@ export function createServer({
         })
         res.end()
       })
-      app.http = await listenWithEvents(server, httpPort)
+      app.http = await listenWithEvents(server, httpPort, bind)
       console.info("http to https redirection active.")
       return app
     },
