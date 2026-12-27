@@ -5,20 +5,27 @@ import { parseArgs } from "node:util"
 import { getEnv } from "./env.ts"
 import createServer from "./index.ts"
 
-const parsedArgs = parseArgs({
-  args: process.argv.slice(2),
-  allowPositionals: true,
-  options: {
-    port: { type: "string", short: "p" },
-    host: { type: "string", short: "H" },
-    bind: { type: "string" },
-    cors: { type: "boolean" },
-    "cert-path": { type: "string" },
-    reinstall: { type: "boolean" },
-    proxy: { type: "string" },
-    help: { type: "boolean", short: "h" },
-  },
-})
+const parsedArgs = (() => {
+  try {
+    return parseArgs({
+      args: process.argv.slice(2),
+      allowPositionals: true,
+      options: {
+        port: { type: "string", short: "p" },
+        host: { type: "string", short: "H" },
+        bind: { type: "string" },
+        cors: { type: "boolean" },
+        "cert-path": { type: "string" },
+        reinstall: { type: "boolean" },
+        proxy: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+    })
+  } catch (error: unknown) {
+    console.error(`Invalid arguments: ${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
+})()
 
 if (parsedArgs.values.help === true) {
   console.log(`
@@ -38,10 +45,16 @@ Options:
 }
 
 const staticFolder = parsedArgs.positionals[0] ?? process.cwd()
+const hasStaticPath = parsedArgs.positionals.length > 0
 
 const { port, host, bind, cors, "cert-path": certPath, reinstall, proxy } = parsedArgs.values
 
-if (proxy !== undefined && parsedArgs.positionals.length > 0) {
+if (parsedArgs.positionals.length > 1) {
+  console.error("Error: only one static path is supported.")
+  process.exit(1)
+}
+
+if (proxy !== undefined && hasStaticPath) {
   console.error("Error: --proxy and a static path are mutually exclusive.")
   process.exit(1)
 }
@@ -97,6 +110,11 @@ try {
   process.exit(1)
 }
 
+if (hasStaticPath && env.PROXY_TARGET !== undefined) {
+  console.error("Error: PROXY_TARGET and a static path are mutually exclusive.")
+  process.exit(1)
+}
+
 process.on("unhandledRejection", friendlyError)
 process.on("uncaughtException", friendlyError)
 
@@ -107,6 +125,10 @@ const app = createServer({
   bind: env.BIND,
   cors: env.CORS,
 })
-if (env.PROXY_TARGET !== undefined) app.proxy(env.PROXY_TARGET, env.PORT)
-else app.serve(staticFolder, env.PORT)
-if (env.PORT === 443) app.redirect()
+try {
+  if (env.PROXY_TARGET !== undefined) await app.proxy(env.PROXY_TARGET, env.PORT)
+  else await app.serve(staticFolder, env.PORT)
+  if (env.PORT === 443) await app.redirect()
+} catch (error: unknown) {
+  friendlyError(error)
+}

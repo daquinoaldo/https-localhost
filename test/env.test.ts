@@ -53,6 +53,7 @@ void describe("env", () => {
     assert.throws(() => envSchema.parse({ PORT: "invalid" }))
     assert.throws(() => envSchema.parse({ PORT: 0 }))
     assert.throws(() => envSchema.parse({ PORT: 70000 }))
+    assert.throws(() => envSchema.parse({ PORT: 443.5 }))
   })
 
   void it("rejects invalid proxy targets", () => {
