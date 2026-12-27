@@ -96,11 +96,25 @@ function writeResponseHead(
   socket.write(`${head}\r\n`)
 }
 
-export function createProxyHandler(target: string): RequestListener {
+export function parseProxyTarget(target: string): URL {
   const url = new URL(target)
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`Unsupported proxy protocol: ${url.protocol}. Use http or https.`)
   }
+  if (
+    url.username !== "" ||
+    url.password !== "" ||
+    url.pathname !== "/" ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
+    throw new Error("Proxy target must be an http(s) origin without path, query, or credentials.")
+  }
+  return url
+}
+
+export function createProxyHandler(target: string): RequestListener {
+  const url = parseProxyTarget(target)
   const transport = url.protocol === "https:" ? https : http
   const port = url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port)
 
@@ -176,10 +190,7 @@ export function createProxyHandler(target: string): RequestListener {
 export function createProxyUpgradeHandler(
   target: string,
 ): (req: IncomingMessage, socket: Duplex, head: Buffer) => void {
-  const url = new URL(target)
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error(`Unsupported proxy protocol: ${url.protocol}. Use http or https.`)
-  }
+  const url = parseProxyTarget(target)
   const transport = url.protocol === "https:" ? https : http
   const port = url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port)
   return function handleUpgrade(req, clientSocket, head): void {
