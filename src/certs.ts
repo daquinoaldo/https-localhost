@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import fs from "node:fs"
-import https from "node:https"
 import path from "node:path"
+import { Readable } from "node:stream"
+import { pipeline } from "node:stream/promises"
 
 import { getAppDataPath } from "./app-data-path.ts"
 
@@ -53,63 +55,68 @@ function isValidCachedExecutable(exePath: string): boolean {
   }
 }
 
-async function download(url: string, destination: string): Promise<void> {
+const DOWNLOAD_TIMEOUT_MS = 60_000
+const pendingDownloads = new Map<string, Promise<void>>()
+const pendingGenerations = new Map<string, Promise<void>>()
+
+async function downloadToFile(url: string, destination: string): Promise<void> {
   console.log("Downloading the mkcert executable...")
   // Download to a temporary file and rename it into place: spawning a
   // binary whose file descriptor is still open anywhere fails with ETXTBSY
   // on Linux, and a rename gives the executable a fresh inode no writer
   // holds. The temp file lives in the same directory so the rename is
   // atomic.
-  const tempDestination = `${destination}.download-${process.pid}`
-  return new Promise((resolve, reject) => {
-    function get(currentUrl: string, redirectsLeft: number): void {
-      let file: fs.WriteStream | undefined
-      function fail(error: Error): void {
-        file?.destroy()
-        fs.rmSync(tempDestination, { force: true })
-        reject(error)
+  const tempDestination = `${destination}.download-${process.pid}-${randomUUID()}`
+  try {
+    let currentUrl = new URL(url)
+    let response: Response
+    for (let redirects = 0; ; redirects += 1) {
+      if (currentUrl.protocol !== "https:") {
+        throw new Error(`Refusing to download the mkcert executable over ${currentUrl.protocol}`)
       }
-      https
-        .get(currentUrl, response => {
-          const { statusCode } = response
-          const location = response.headers.location
-          if (
-            statusCode !== undefined &&
-            statusCode >= 300 &&
-            statusCode < 400 &&
-            location !== undefined
-          ) {
-            response.resume()
-            if (redirectsLeft <= 0) {
-              fail(new Error(`Too many redirects while downloading ${url}`))
-              return
-            }
-            get(new URL(location, currentUrl).toString(), redirectsLeft - 1)
-            return
-          }
-          if (statusCode !== 200) {
-            // Never write an error page into the executable file.
-            response.resume()
-            fail(new Error(`Failed to download ${currentUrl} (HTTP ${statusCode ?? "unknown"})`))
-            return
-          }
-          const output = fs.createWriteStream(tempDestination)
-          file = output
-          response.pipe(output)
-          output.on("finish", () => {
-            output.close(err => {
-              if (err === undefined || err === null) {
-                fs.renameSync(tempDestination, destination)
-                resolve()
-              } else fail(new Error("Failed to close the certificate file", { cause: err }))
-            })
-          })
-          output.on("error", fail)
-        })
-        .on("error", fail)
+      response = await fetch(currentUrl, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      })
+      const location = response.headers.get("location")
+      if (response.status >= 300 && response.status < 400 && location !== null) {
+        await response.body?.cancel()
+        if (redirects >= MAX_REDIRECTS) {
+          throw new Error(`Too many redirects while downloading ${url}`)
+        }
+        currentUrl = new URL(location, currentUrl)
+        continue
+      }
+      break
     }
-    get(url, MAX_REDIRECTS)
+    if (response.status !== 200) {
+      await response.body?.cancel()
+      throw new Error(`Failed to download ${currentUrl} (HTTP ${response.status})`)
+    }
+    if (response.body === null) throw new Error(`Empty response while downloading ${currentUrl}`)
+    await pipeline(
+      Readable.fromWeb(response.body),
+      fs.createWriteStream(tempDestination, { flags: "wx", mode: 0o700 }),
+    )
+    const stat = await fs.promises.stat(tempDestination)
+    if (stat.size < MIN_EXECUTABLE_SIZE) {
+      throw new Error(`Downloaded mkcert executable is too small (${stat.size} bytes)`)
+    }
+    await fs.promises.rename(tempDestination, destination)
+  } catch (error) {
+    await fs.promises.rm(tempDestination, { force: true })
+    throw error
+  }
+}
+
+function download(url: string, destination: string): Promise<void> {
+  const existing = pendingDownloads.get(destination)
+  if (existing !== undefined) return existing
+  const promise = downloadToFile(url, destination).finally(() => {
+    pendingDownloads.delete(destination)
   })
+  pendingDownloads.set(destination, promise)
+  return promise
 }
 
 async function runMkcert({
@@ -159,7 +166,8 @@ async function runMkcert({
           retry(retriesLeft - 1)
           return
         }
-        throw error
+        reject(error instanceof Error ? error : new Error(String(error)))
+        return
       }
       child.on("error", () => {})
     }
@@ -167,13 +175,13 @@ async function runMkcert({
   })
 }
 
-export async function generate({
-  appDataPath = DEFAULT_CERT_PATH,
-  domain = DEFAULT_DOMAIN,
+async function generateOnce({
+  appDataPath,
+  domain,
 }: {
-  appDataPath?: string
-  domain?: string
-} = {}): Promise<void> {
+  appDataPath: string
+  domain: string
+}): Promise<void> {
   console.info("Generating certificates...")
   console.log(`Certificates path: ${appDataPath}. Never modify nor share this files.`)
   if (!fs.existsSync(appDataPath)) fs.mkdirSync(appDataPath, { recursive: true })
@@ -184,10 +192,27 @@ export async function generate({
   if (!cached) {
     if (fs.existsSync(exePath)) fs.rmSync(exePath, { force: true })
     await download(url + exe, exePath)
-    fs.chmodSync(exePath, "0755")
+    await fs.promises.chmod(exePath, 0o755)
   }
   await runMkcert({ appDataPath, exe, domain })
   console.log("Certificates generated, installed and trusted. Ready to go!")
+}
+
+export function generate({
+  appDataPath = DEFAULT_CERT_PATH,
+  domain = DEFAULT_DOMAIN,
+}: {
+  appDataPath?: string
+  domain?: string
+} = {}): Promise<void> {
+  const key = `${path.resolve(appDataPath)}\0${domain}`
+  const existing = pendingGenerations.get(key)
+  if (existing !== undefined) return existing
+  const promise = generateOnce({ appDataPath, domain }).finally(() => {
+    pendingGenerations.delete(key)
+  })
+  pendingGenerations.set(key, promise)
+  return promise
 }
 
 export async function getCerts({
