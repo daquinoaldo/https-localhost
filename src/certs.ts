@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Readable } from "node:stream"
@@ -16,23 +16,46 @@ export type CertificatePair = {
   cert: Buffer
 }
 
-function getExe(): string {
-  switch (process.platform) {
-    case "darwin":
-      if (process.arch === "arm64") return `mkcert-${MKCERT_VERSION}-darwin-arm64`
-      return `mkcert-${MKCERT_VERSION}-darwin-amd64`
-    case "linux":
-      if (process.arch === "arm64") return `mkcert-${MKCERT_VERSION}-linux-arm64`
-      if (process.arch === "arm") return `mkcert-${MKCERT_VERSION}-linux-arm`
-      return `mkcert-${MKCERT_VERSION}-linux-amd64`
-    case "win32":
-      return `mkcert-${MKCERT_VERSION}-windows-amd64.exe`
-    default:
-      throw new Error(
-        "Cannot generate the localhost certificate on your platform " +
-          `(${process.platform}-${process.arch}). Please, consider contacting the developer if you can help.`,
-      )
+const MKCERT_BINARIES: Record<string, { name: string; sha256: string }> = {
+  "darwin-arm64": {
+    name: `mkcert-${MKCERT_VERSION}-darwin-arm64`,
+    sha256: "c8af0df44bce04359794dad8ea28d750437411d632748049d08644ffb66a60c6",
+  },
+  "darwin-x64": {
+    name: `mkcert-${MKCERT_VERSION}-darwin-amd64`,
+    sha256: "a32dfab51f1845d51e810db8e47dcf0e6b51ae3422426514bf5a2b8302e97d4e",
+  },
+  "linux-arm": {
+    name: `mkcert-${MKCERT_VERSION}-linux-arm`,
+    sha256: "2f22ff62dfc13357e147e027117724e7ce1ff810e30d2b061b05b668ecb4f1d7",
+  },
+  "linux-arm64": {
+    name: `mkcert-${MKCERT_VERSION}-linux-arm64`,
+    sha256: "b98f2cc69fd9147fe4d405d859c57504571adec0d3611c3eefd04107c7ac00d0",
+  },
+  "linux-x64": {
+    name: `mkcert-${MKCERT_VERSION}-linux-amd64`,
+    sha256: "6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52",
+  },
+  "win32-arm64": {
+    name: `mkcert-${MKCERT_VERSION}-windows-arm64.exe`,
+    sha256: "793747256c562622d40127c8080df26add2fb44c50906ce9db63b42a5280582e",
+  },
+  "win32-x64": {
+    name: `mkcert-${MKCERT_VERSION}-windows-amd64.exe`,
+    sha256: "d2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398",
+  },
+}
+
+function getBinary(): { name: string; sha256: string } {
+  const binary = MKCERT_BINARIES[`${process.platform}-${process.arch}`]
+  if (binary === undefined) {
+    throw new Error(
+      "Cannot generate the localhost certificate on your platform " +
+        `(${process.platform}-${process.arch}). Please, consider contacting the developer if you can help.`,
+    )
   }
+  return binary
 }
 
 const MAX_REDIRECTS = 5
@@ -42,14 +65,32 @@ const MAX_REDIRECTS = 5
 // re-downloaded instead of failing exec with a cryptic error forever.
 const MIN_EXECUTABLE_SIZE = 1024 * 1024
 
-function isValidCachedExecutable(exePath: string): boolean {
+function sha256File(filePath: string): string | null {
+  let fd: number | undefined
   try {
-    const stat = fs.statSync(exePath)
-    return (
-      stat.isFile() &&
-      stat.size >= MIN_EXECUTABLE_SIZE &&
-      fs.accessSync(exePath, fs.constants.X_OK) === undefined
-    )
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+    if (!fs.fstatSync(fd).isFile()) return null
+    return createHash("sha256").update(fs.readFileSync(fd)).digest("hex")
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
+}
+
+function isValidCachedExecutable(exePath: string, expectedSha256: string): boolean {
+  try {
+    const stat = fs.lstatSync(exePath)
+    if (
+      !stat.isFile() ||
+      stat.size < MIN_EXECUTABLE_SIZE ||
+      (stat.mode & 0o022) !== 0 ||
+      (typeof process.getuid === "function" && stat.uid !== process.getuid())
+    ) {
+      return false
+    }
+    fs.accessSync(exePath, fs.constants.X_OK)
+    return sha256File(exePath) === expectedSha256
   } catch {
     return false
   }
@@ -59,7 +100,11 @@ const DOWNLOAD_TIMEOUT_MS = 60_000
 const pendingDownloads = new Map<string, Promise<void>>()
 const pendingGenerations = new Map<string, Promise<void>>()
 
-async function downloadToFile(url: string, destination: string): Promise<void> {
+async function downloadToFile(
+  url: string,
+  destination: string,
+  expectedSha256: string,
+): Promise<void> {
   console.log("Downloading the mkcert executable...")
   // Download to a temporary file and rename it into place: spawning a
   // binary whose file descriptor is still open anywhere fails with ETXTBSY
@@ -102,6 +147,9 @@ async function downloadToFile(url: string, destination: string): Promise<void> {
     if (stat.size < MIN_EXECUTABLE_SIZE) {
       throw new Error(`Downloaded mkcert executable is too small (${stat.size} bytes)`)
     }
+    if (sha256File(tempDestination) !== expectedSha256) {
+      throw new Error("Downloaded mkcert executable failed integrity verification")
+    }
     await fs.promises.rename(tempDestination, destination)
   } catch (error) {
     await fs.promises.rm(tempDestination, { force: true })
@@ -109,10 +157,10 @@ async function downloadToFile(url: string, destination: string): Promise<void> {
   }
 }
 
-function download(url: string, destination: string): Promise<void> {
+function download(url: string, destination: string, expectedSha256: string): Promise<void> {
   const existing = pendingDownloads.get(destination)
   if (existing !== undefined) return existing
-  const promise = downloadToFile(url, destination).finally(() => {
+  const promise = downloadToFile(url, destination, expectedSha256).finally(() => {
     pendingDownloads.delete(destination)
   })
   pendingDownloads.set(destination, promise)
@@ -182,19 +230,20 @@ async function generateOnce({
   appDataPath: string
   domain: string
 }): Promise<void> {
+  const directory = path.resolve(appDataPath)
   console.info("Generating certificates...")
-  console.log(`Certificates path: ${appDataPath}. Never modify nor share this files.`)
-  if (!fs.existsSync(appDataPath)) fs.mkdirSync(appDataPath, { recursive: true })
+  console.log(`Certificates path: ${directory}. Never modify nor share this files.`)
+  if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true })
   const url = `https://github.com/FiloSottile/mkcert/releases/download/${MKCERT_VERSION}/`
-  const exe = getExe()
-  const exePath = path.join(appDataPath, exe)
-  const cached = isValidCachedExecutable(exePath)
+  const binary = getBinary()
+  const exePath = path.join(directory, binary.name)
+  const cached = isValidCachedExecutable(exePath, binary.sha256)
   if (!cached) {
     if (fs.existsSync(exePath)) fs.rmSync(exePath, { force: true })
-    await download(url + exe, exePath)
-    await fs.promises.chmod(exePath, 0o755)
+    await download(url + binary.name, exePath, binary.sha256)
+    await fs.promises.chmod(exePath, 0o700)
   }
-  await runMkcert({ appDataPath, exe, domain })
+  await runMkcert({ appDataPath: directory, exe: binary.name, domain })
   console.log("Certificates generated, installed and trusted. Ready to go!")
 }
 
@@ -215,6 +264,13 @@ export function generate({
   return promise
 }
 
+function readCertificatePair(certPath: string, domain: string): CertificatePair {
+  return {
+    key: fs.readFileSync(path.join(certPath, `${domain}.key`)),
+    cert: fs.readFileSync(path.join(certPath, `${domain}.crt`)),
+  }
+}
+
 export async function getCerts({
   domain = DEFAULT_DOMAIN,
   certPath = DEFAULT_CERT_PATH,
@@ -224,25 +280,27 @@ export async function getCerts({
   certPath?: string
   reinstall?: boolean
 } = {}): Promise<CertificatePair> {
-  if (reinstall || !fs.existsSync(path.join(certPath, getExe())))
+  if (reinstall) {
     await generate({ appDataPath: certPath, domain })
+    return readCertificatePair(certPath, domain)
+  }
   try {
-    return {
-      key: fs.readFileSync(path.join(certPath, `${domain}.key`)),
-      cert: fs.readFileSync(path.join(certPath, `${domain}.crt`)),
-    }
+    return readCertificatePair(certPath, domain)
   } catch {
-    if (certPath !== DEFAULT_CERT_PATH) {
+    let executableExists = false
+    try {
+      executableExists = fs.existsSync(path.join(certPath, getBinary().name))
+    } catch {
+      executableExists = false
+    }
+    if (certPath !== DEFAULT_CERT_PATH && executableExists) {
       console.error(
         `Cannot find localhost.key and localhost.crt in the specified path: ${certPath}`,
       )
       throw new Error(`Certificates are missing from the specified path: ${certPath}`)
     }
-    await generate({ appDataPath: DEFAULT_CERT_PATH, domain })
-    return {
-      key: fs.readFileSync(path.join(DEFAULT_CERT_PATH, `${domain}.key`)),
-      cert: fs.readFileSync(path.join(DEFAULT_CERT_PATH, `${domain}.crt`)),
-    }
+    await generate({ appDataPath: certPath, domain })
+    return readCertificatePair(certPath, domain)
   }
 }
 

@@ -42,6 +42,12 @@ void describe("app-data-path", () => {
     }
   })
 
+  void it("ignores an empty APPDATA environment variable", () => {
+    process.env["APPDATA"] = ""
+    assert.ok(getAppDataPath().length > 0)
+    assert.notStrictEqual(getAppDataPath(), "")
+  })
+
   void it("prefers APPDATA environment variable when defined", () => {
     process.env["APPDATA"] = "/tmp/custom-app-data"
     assert.strictEqual(getAppDataPath(), "/tmp/custom-app-data")

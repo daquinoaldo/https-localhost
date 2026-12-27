@@ -1,6 +1,8 @@
 import assert from "node:assert"
 import fs from "node:fs"
 import net from "node:net"
+import os from "node:os"
+import path from "node:path"
 import { afterEach, describe, it } from "node:test"
 import tls from "node:tls"
 
@@ -64,6 +66,20 @@ void describe("certs", { timeout: 300000 }, () => {
     const certDomain = cert.subjectaltname?.split(":")[1]
 
     assert.strictEqual(certDomain, "192.168.0.1")
+  })
+
+  void it("uses supplied certificates without installing mkcert", async () => {
+    const customCertPath = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-certs-"))
+    try {
+      fs.writeFileSync(path.join(customCertPath, "localhost.key"), "KEY")
+      fs.writeFileSync(path.join(customCertPath, "localhost.crt"), "CERT")
+      const certs = await getCerts({ certPath: customCertPath })
+      assert.strictEqual(certs.key.toString(), "KEY")
+      assert.strictEqual(certs.cert.toString(), "CERT")
+      assert.strictEqual(fs.existsSync(path.join(customCertPath, "mkcert")), false)
+    } finally {
+      fs.rmSync(customCertPath, { recursive: true, force: true })
+    }
   })
 
   void it("crashes if certs do not exist in custom folder", async () => {
