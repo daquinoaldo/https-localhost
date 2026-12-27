@@ -72,11 +72,13 @@ function confine(root: string, target: string): string | null {
 }
 
 function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse): void {
+  let fd: number | undefined
   try {
     const fallback = confine(staticPath, path.join(staticPath, DEFAULT_404))
     if (fallback === null) throw new Error("404 page is outside the static root")
-    if (!fs.statSync(fallback).isFile()) throw new Error("404 page is not a file")
-    const content = req.method === "HEAD" ? undefined : fs.readFileSync(fallback)
+    fd = fs.openSync(fallback, "r")
+    if (!fs.fstatSync(fd).isFile()) throw new Error("404 page is not a file")
+    const content = req.method === "HEAD" ? undefined : fs.readFileSync(fd)
     res.writeHead(404, {
       "Cache-Control": "no-store",
       "Content-Type": "text/html; charset=utf-8",
@@ -92,6 +94,8 @@ function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse)
       "Content-Type": "text/plain; charset=utf-8",
     })
     res.end("Not found.")
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
   }
 }
 
