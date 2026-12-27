@@ -11,6 +11,8 @@ const parsedArgs = parseArgs({
   options: {
     port: { type: "string", short: "p" },
     host: { type: "string", short: "H" },
+    bind: { type: "string" },
+    cors: { type: "boolean" },
     "cert-path": { type: "string" },
     reinstall: { type: "boolean" },
     proxy: { type: "string" },
@@ -25,6 +27,8 @@ Usage: serve [options] [path]
 Options:
   -p, --port <port>        Port to listen on (default: 443 or PORT env)
   -H, --host <host>        Host/domain for SSL cert (default: localhost or HOST env)
+      --bind <address>     Address to bind (default: localhost or BIND env)
+      --cors               Enable permissive CORS headers (default: CORS env)
       --cert-path <path>   Directory to store/find certificates (default: CERT_PATH env)
       --reinstall          Force reinstall of certificates (default: REINSTALL env)
       --proxy <url>        Proxy requests to the given http(s) URL (default: PROXY_TARGET env)
@@ -35,7 +39,7 @@ Options:
 
 const staticFolder = parsedArgs.positionals[0] ?? process.cwd()
 
-const { port, host, "cert-path": certPath, reinstall, proxy } = parsedArgs.values
+const { port, host, bind, cors, "cert-path": certPath, reinstall, proxy } = parsedArgs.values
 
 if (proxy !== undefined && parsedArgs.positionals.length > 0) {
   console.error("Error: --proxy and a static path are mutually exclusive.")
@@ -72,6 +76,8 @@ try {
   env = getEnv({
     PORT: port,
     HOST: host,
+    BIND: bind,
+    CORS: cors,
     CERT_PATH: certPath,
     REINSTALL: reinstall,
     PROXY_TARGET: proxy,
@@ -98,6 +104,8 @@ const app = createServer({
   domain: env.HOST,
   certPath: env.CERT_PATH,
   reinstall: env.REINSTALL,
+  bind: env.BIND,
+  cors: env.CORS,
 })
 if (env.PROXY_TARGET !== undefined) app.proxy(env.PROXY_TARGET, env.PORT)
 else app.serve(staticFolder, env.PORT)

@@ -23,6 +23,8 @@ Usage notes:
 - CLI flags override environment variables:
   - `-p, --port <port>`: port to listen on (`PORT`)
   - `-H, --host <host>`: domain for the certificate (`HOST`)
+  - `--bind <address>`: address to bind, loopback by default (`BIND`)
+  - `--cors`: enable permissive CORS headers (`CORS`)
   - `--cert-path <path>`: custom certificate directory (`CERT_PATH`)
   - `--reinstall`: force certificate re-generation (`REINSTALL=true`)
   - `--proxy <url>`: proxy all requests to the given http(s) URL (`PROXY_TARGET`)
