@@ -160,6 +160,30 @@ void describe("proxy", { timeout: 300000 }, () => {
     await assert.rejects(() => app.proxy("ftp://localhost:3000", HTTPS_PORT))
   })
 
+  void it("rejects proxy targets with paths, queries, or credentials", async () => {
+    for (const target of [
+      "http://localhost:3000/api",
+      "http://localhost:3000/?x=1",
+      "http://user:pass@localhost:3000",
+    ]) {
+      app = createServer()
+      await assert.rejects(
+        () => app.proxy(target, HTTPS_PORT),
+        /origin without path, query, or credentials/u,
+      )
+    }
+  })
+
+  void it("accepts a proxy origin with a trailing slash", async () => {
+    await startUpstream()
+    app = createServer()
+    await startProxiedServer(`http://localhost:${upstreamPort()}/`)
+
+    const res = await makeRequest("/hello", true, HTTPS_PORT)
+    assert.strictEqual(res.statusCode, 200)
+    assert.strictEqual(res.data, "UPSTREAM:/hello:GET")
+  })
+
   void it("drops Connection-listed hop-by-hop headers", async () => {
     let seen: Record<string, string | string[] | undefined> = {}
     upstream = http.createServer((req, res) => {

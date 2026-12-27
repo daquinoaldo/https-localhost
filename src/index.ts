@@ -5,7 +5,7 @@ import type { Duplex } from "node:stream"
 
 import { getCerts } from "./certs.ts"
 import { applyCors } from "./cors.ts"
-import { createProxyHandler, createProxyUpgradeHandler } from "./proxy.ts"
+import { createProxyHandler, createProxyUpgradeHandler, parseProxyTarget } from "./proxy.ts"
 import { createStaticHandler } from "./static.ts"
 
 type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void
@@ -75,9 +75,10 @@ export function createServer({
       return startHttps(notFound, undefined, port)
     },
     async proxy(target, port = 443) {
+      const targetOrigin = parseProxyTarget(target).origin
       const handler = createProxyHandler(target)
       const upgradeHandler = createProxyUpgradeHandler(target)
-      console.info(`Proxying to ${target}`)
+      console.info(`Proxying to ${targetOrigin}`)
       await startHttps(handler, upgradeHandler, port)
       return app
     },
