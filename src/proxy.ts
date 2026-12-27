@@ -75,6 +75,12 @@ function filterHeaders(
   return filtered
 }
 
+function upstreamHost(url: URL): string {
+  return url.hostname.startsWith("[") && url.hostname.endsWith("]")
+    ? url.hostname.slice(1, -1)
+    : url.hostname
+}
+
 function writeResponseHead(
   socket: Duplex,
   statusCode: number,
@@ -132,7 +138,7 @@ export function createProxyHandler(target: string): RequestListener {
     const upstream = transport.request(
       {
         protocol: url.protocol,
-        hostname: url.hostname,
+        hostname: upstreamHost(url),
         port,
         path: req.url,
         method: req.method,
@@ -142,6 +148,9 @@ export function createProxyHandler(target: string): RequestListener {
         res.writeHead(upstreamRes.statusCode ?? 502, filterHeaders(upstreamRes.headers))
         upstreamRes.on("error", () => {
           res.destroy()
+        })
+        upstreamRes.on("close", () => {
+          if (!upstreamRes.complete) res.destroy()
         })
         upstreamRes.pipe(res)
       },
@@ -153,6 +162,9 @@ export function createProxyHandler(target: string): RequestListener {
       }
       res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" })
       res.end("Bad gateway.")
+    })
+    res.on("close", () => {
+      if (!res.writableFinished) upstream.destroy()
     })
     req.on("aborted", () => {
       upstream.destroy()
@@ -176,17 +188,27 @@ export function createProxyUpgradeHandler(
     // see the upgrade request (RFC 9110 §7.8.1 and RFC 6455 §4.2.1).
     const headers = filterHeaders(req.headers, { keepUpgradeHeaders: true })
     headers.host = url.host
+    let upgradedSocket: Duplex | undefined
+    let upstreamResponse: IncomingMessage | undefined
     const upstream = transport.request({
       protocol: url.protocol,
-      hostname: url.hostname,
+      hostname: upstreamHost(url),
       port,
       path: req.url,
       method: req.method,
       headers,
     })
+    const onClientGone = (): void => {
+      upstream.destroy()
+      upgradedSocket?.destroy()
+      upstreamResponse?.destroy()
+    }
+    clientSocket.on("error", onClientGone)
+    clientSocket.on("close", onClientGone)
     // If the upstream answers without upgrading (e.g. 4xx/5xx), relay the
     // full response so its body and framing reach the client.
     upstream.on("response", upstreamRes => {
+      upstreamResponse = upstreamRes
       const responseHeaders = filterHeaders(upstreamRes.headers)
       responseHeaders["connection"] = "close"
       if (upstreamRes.headers["content-length"] === undefined) {
@@ -204,6 +226,7 @@ export function createProxyUpgradeHandler(
       upstreamRes.pipe(clientSocket)
     })
     upstream.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+      upgradedSocket = upstreamSocket
       clientSocket.write(
         `HTTP/1.1 ${upstreamRes.statusCode ?? 101} ${upstreamRes.statusMessage ?? "Switching Protocols"}\r\n`,
       )
