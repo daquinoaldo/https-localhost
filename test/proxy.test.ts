@@ -93,6 +93,70 @@ void describe("proxy", { timeout: 300000 }, () => {
     assert.strictEqual(body, "UPSTREAM:/submit:POST")
   })
 
+  void it("proxies to an IPv6 literal upstream", async t => {
+    upstream = http.createServer((_req, res) => {
+      res.end("ipv6-ok")
+    })
+    const listening = await new Promise<boolean>(resolve => {
+      upstream?.once("error", () => resolve(false))
+      upstream?.listen(0, "::1", () => resolve(true))
+    })
+    if (!listening) {
+      t.skip("IPv6 loopback is not available")
+      return
+    }
+
+    app = createServer()
+    await app.proxy(`http://[::1]:${(upstream.address() as { port: number }).port}`, HTTPS_PORT)
+    const res = await makeRequest("/", true, HTTPS_PORT)
+    assert.strictEqual(res.statusCode, 200)
+    assert.strictEqual(res.data, "ipv6-ok")
+  })
+
+  void it("cancels the upstream response when the client disconnects", async () => {
+    let resolveClosed: (() => void) | undefined
+    const upstreamClosed = new Promise<void>(resolve => {
+      resolveClosed = resolve
+    })
+    upstream = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" })
+      res.write("partial")
+      const interval = setInterval(() => res.write("more"), 50)
+      res.on("close", () => {
+        clearInterval(interval)
+        resolveClosed?.()
+      })
+    })
+    await new Promise<void>(resolve => {
+      upstream?.listen(0, () => resolve())
+    })
+
+    app = createServer()
+    await app.proxy(`http://localhost:${(upstream.address() as { port: number }).port}`, HTTPS_PORT)
+
+    const rootCA = getRootCA()
+    assert.ok(rootCA !== undefined)
+    await new Promise<void>((resolve, reject) => {
+      const req = https.request(
+        `https://localhost:${HTTPS_PORT}/stream`,
+        { agent: false, ca: [rootCA] },
+        res => {
+          res.once("data", () => {
+            req.destroy()
+            resolve()
+          })
+        },
+      )
+      req.on("error", reject)
+      req.end()
+    })
+    const closed = await Promise.race([
+      upstreamClosed.then(() => true),
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2000)),
+    ])
+    assert.strictEqual(closed, true, "upstream response must be cancelled on client disconnect")
+  })
+
   void it("throws for unsupported proxy protocols", async () => {
     await assert.rejects(() => app.proxy("ftp://localhost:3000", HTTPS_PORT))
   })
