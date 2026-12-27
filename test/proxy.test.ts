@@ -137,10 +137,108 @@ void describe("proxy", { timeout: 300000 }, () => {
     assert.strictEqual(res.headers["x-resp-listed"], "nope")
   })
 
-  void it("relays a non-101 response to a WebSocket upgrade instead of hanging", async () => {
+  function requestUpgradeResponse(): Promise<{
+    complete: boolean
+    data: string
+    error?: string
+    statusCode?: number
+  }> {
+    const rootCA = getRootCA()
+    assert.ok(rootCA !== undefined)
+    return new Promise(resolve => {
+      let settled = false
+      const finish = (result: {
+        complete: boolean
+        data: string
+        error?: string
+        statusCode?: number
+      }): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        req.destroy()
+        resolve(result)
+      }
+      const timer = setTimeout(() => {
+        finish({ complete: false, data: "", error: "hang" })
+      }, 5000)
+      const req = https.request(`https://localhost:${HTTPS_PORT}/ws`, {
+        agent: false,
+        ca: [rootCA],
+        headers: { connection: "Upgrade", upgrade: "websocket" },
+      })
+      req.end()
+      req.on("upgrade", () => {
+        finish({ complete: false, data: "", error: "upgraded" })
+      })
+      req.on("response", res => {
+        let data = ""
+        res.on("data", chunk => {
+          data += String(chunk)
+        })
+        res.on("end", () => {
+          finish({ complete: res.complete, data, statusCode: res.statusCode })
+        })
+        res.on("error", err => {
+          finish({
+            complete: res.complete,
+            data,
+            error: (err as NodeJS.ErrnoException).code,
+            statusCode: res.statusCode,
+          })
+        })
+      })
+      req.on("error", err => {
+        finish({ complete: false, data: "", error: (err as NodeJS.ErrnoException).code })
+      })
+    })
+  }
+
+  void it("relays a fixed-length non-101 response to a WebSocket upgrade with its body", async () => {
     upstream = http.createServer((_req, res) => {
-      res.writeHead(400)
+      res.writeHead(403, { "content-length": "6" })
+      res.end("denied")
+    })
+    await new Promise<void>(resolve => {
+      upstream?.listen(0, () => resolve())
+    })
+
+    app = createServer()
+    await app.proxy(`http://localhost:${(upstream.address() as { port: number }).port}`, HTTPS_PORT)
+
+    const result = await requestUpgradeResponse()
+    assert.deepStrictEqual(result, { complete: true, data: "denied", statusCode: 403 })
+  })
+
+  void it("relays a chunked non-101 response to a WebSocket upgrade with its body", async () => {
+    upstream = http.createServer((_req, res) => {
+      res.writeHead(403)
       res.end("no upgrades here")
+    })
+    await new Promise<void>(resolve => {
+      upstream?.listen(0, () => resolve())
+    })
+
+    app = createServer()
+    await app.proxy(`http://localhost:${(upstream.address() as { port: number }).port}`, HTTPS_PORT)
+
+    const result = await requestUpgradeResponse()
+    assert.deepStrictEqual(result, {
+      complete: true,
+      data: "no upgrades here",
+      statusCode: 403,
+    })
+  })
+
+  void it("forwards chunked request bodies for methods without default chunking", async () => {
+    upstream = http.createServer((req, res) => {
+      let received = ""
+      req.on("data", (chunk: Buffer) => {
+        received += chunk.toString()
+      })
+      req.on("end", () => {
+        res.end(`received:${received}`)
+      })
     })
     await new Promise<void>(resolve => {
       upstream?.listen(0, () => resolve())
@@ -151,35 +249,30 @@ void describe("proxy", { timeout: 300000 }, () => {
 
     const rootCA = getRootCA()
     assert.ok(rootCA !== undefined)
-    const result = await new Promise<string>(resolve => {
-      const timer = setTimeout(() => resolve("hang"), 5000)
-      const req = https.request(`https://localhost:${HTTPS_PORT}/ws`, {
-        agent: false,
-        ca: [rootCA],
-        headers: { connection: "Upgrade", upgrade: "websocket" },
+    for (const method of ["GET", "DELETE"]) {
+      const data = await new Promise<string>((resolve, reject) => {
+        const req = https.request(
+          `https://localhost:${HTTPS_PORT}/`,
+          {
+            agent: false,
+            ca: [rootCA],
+            headers: { "transfer-encoding": "chunked" },
+            method,
+          },
+          res => {
+            let body = ""
+            res.on("data", chunk => {
+              body += String(chunk)
+            })
+            res.on("end", () => resolve(body))
+          },
+        )
+        req.on("error", reject)
+        req.write("hello")
+        req.end()
       })
-      req.end()
-      req.on("upgrade", () => {
-        clearTimeout(timer)
-        resolve("upgraded")
-      })
-      req.on("response", res => {
-        res.resume()
-        res.on("end", () => {
-          // The Node client keeps the socket half-open after a response to an
-          // upgrade request; destroy it or the test process never exits.
-          req.destroy()
-          clearTimeout(timer)
-          resolve(`response:${res.statusCode}`)
-        })
-      })
-      req.on("error", err => {
-        clearTimeout(timer)
-        resolve(`error:${(err as NodeJS.ErrnoException).code}`)
-      })
-    })
-    assert.notStrictEqual(result, "hang", "upgrade request hung on non-101 upstream")
-    assert.strictEqual(result, "response:400")
+      assert.strictEqual(data, "received:hello", `${method} body must reach the upstream`)
+    }
   })
 
   void it("proxies WebSocket upgrades with the upgrade headers intact", async () => {

@@ -75,6 +75,21 @@ function filterHeaders(
   return filtered
 }
 
+function writeResponseHead(
+  socket: Duplex,
+  statusCode: number,
+  statusMessage: string,
+  headers: OutgoingHttpHeaders,
+): void {
+  let head = `HTTP/1.1 ${statusCode} ${statusMessage}\r\n`
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) continue
+    const values = Array.isArray(value) ? value : [value]
+    for (const item of values) head += `${name}: ${item}\r\n`
+  }
+  socket.write(`${head}\r\n`)
+}
+
 export function createProxyHandler(target: string): RequestListener {
   const url = new URL(target)
   if (url.protocol !== "http:" && url.protocol !== "https:") {
@@ -84,8 +99,25 @@ export function createProxyHandler(target: string): RequestListener {
   const port = url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port)
 
   return function handleProxy(req: IncomingMessage, res: ServerResponse): void {
+    const connectionListed = connectionListedHeaders(req.headers.connection)
+    if (
+      connectionListed.has("content-length") ||
+      connectionListed.has("transfer-encoding") ||
+      (req.headers["content-length"] !== undefined &&
+        req.headers["transfer-encoding"] !== undefined)
+    ) {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
+      res.end("Bad request.")
+      return
+    }
     const headers = filterHeaders(req.headers)
     headers.host = url.host
+    if (
+      req.headers["transfer-encoding"] !== undefined &&
+      req.headers["content-length"] === undefined
+    ) {
+      headers["transfer-encoding"] = "chunked"
+    }
     if (req.socket.remoteAddress !== undefined) {
       const forwardedFor = req.headers["x-forwarded-for"]
       headers["x-forwarded-for"] =
@@ -153,19 +185,23 @@ export function createProxyUpgradeHandler(
       headers,
     })
     // If the upstream answers without upgrading (e.g. 4xx/5xx), relay the
-    // status line and close both sockets: nobody else would consume the
-    // response and the client would hang forever otherwise.
+    // full response so its body and framing reach the client.
     upstream.on("response", upstreamRes => {
-      const statusLine = `HTTP/1.1 ${upstreamRes.statusCode ?? 502} ${upstreamRes.statusMessage ?? "Bad Gateway"}\r\n`
-      clientSocket.write(statusLine)
-      for (const [name, value] of Object.entries(filterHeaders(upstreamRes.headers))) {
-        if (value === undefined) continue
-        const values = Array.isArray(value) ? value : [value]
-        for (const item of values) clientSocket.write(`${name}: ${item}\r\n`)
+      const responseHeaders = filterHeaders(upstreamRes.headers)
+      responseHeaders["connection"] = "close"
+      if (upstreamRes.headers["content-length"] === undefined) {
+        delete responseHeaders["content-length"]
+        delete responseHeaders["transfer-encoding"]
       }
-      clientSocket.write("\r\n")
-      clientSocket.end()
-      upstream.destroy()
+      writeResponseHead(
+        clientSocket,
+        upstreamRes.statusCode ?? 502,
+        upstreamRes.statusMessage ?? "Bad Gateway",
+        responseHeaders,
+      )
+      upstreamRes.on("error", () => clientSocket.destroy())
+      upstreamRes.on("aborted", () => clientSocket.destroy())
+      upstreamRes.pipe(clientSocket)
     })
     upstream.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
       clientSocket.write(
