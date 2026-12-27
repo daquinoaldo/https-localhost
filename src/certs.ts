@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 
 import { getAppDataPath } from "./app-data-path.ts"
+import mkcertRelease from "./mkcert-release.ts"
 
-const MKCERT_VERSION = "v1.4.4"
 const DEFAULT_CERT_PATH = getAppDataPath("https-localhost")
 const DEFAULT_DOMAIN = "localhost"
 
@@ -16,23 +16,16 @@ export type CertificatePair = {
   cert: Buffer
 }
 
-function getExe(): string {
-  switch (process.platform) {
-    case "darwin":
-      if (process.arch === "arm64") return `mkcert-${MKCERT_VERSION}-darwin-arm64`
-      return `mkcert-${MKCERT_VERSION}-darwin-amd64`
-    case "linux":
-      if (process.arch === "arm64") return `mkcert-${MKCERT_VERSION}-linux-arm64`
-      if (process.arch === "arm") return `mkcert-${MKCERT_VERSION}-linux-arm`
-      return `mkcert-${MKCERT_VERSION}-linux-amd64`
-    case "win32":
-      return `mkcert-${MKCERT_VERSION}-windows-amd64.exe`
-    default:
-      throw new Error(
-        "Cannot generate the localhost certificate on your platform " +
-          `(${process.platform}-${process.arch}). Please, consider contacting the developer if you can help.`,
-      )
+function getBinary(): { name: string; sha256: string } {
+  const assets: Readonly<Record<string, { name: string; sha256: string }>> = mkcertRelease.assets
+  const binary = assets[`${process.platform}-${process.arch}`]
+  if (binary === undefined) {
+    throw new Error(
+      "Cannot generate the localhost certificate on your platform " +
+        `(${process.platform}-${process.arch}). Please, consider contacting the developer if you can help.`,
+    )
   }
+  return binary
 }
 
 const MAX_REDIRECTS = 5
@@ -42,14 +35,32 @@ const MAX_REDIRECTS = 5
 // re-downloaded instead of failing exec with a cryptic error forever.
 const MIN_EXECUTABLE_SIZE = 1024 * 1024
 
-function isValidCachedExecutable(exePath: string): boolean {
+function sha256File(filePath: string): string | null {
+  let fd: number | undefined
   try {
-    const stat = fs.statSync(exePath)
-    return (
-      stat.isFile() &&
-      stat.size >= MIN_EXECUTABLE_SIZE &&
-      fs.accessSync(exePath, fs.constants.X_OK) === undefined
-    )
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+    if (!fs.fstatSync(fd).isFile()) return null
+    return createHash("sha256").update(fs.readFileSync(fd)).digest("hex")
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
+}
+
+function isValidCachedExecutable(exePath: string, expectedSha256: string): boolean {
+  try {
+    const stat = fs.lstatSync(exePath)
+    if (
+      !stat.isFile() ||
+      stat.size < MIN_EXECUTABLE_SIZE ||
+      (typeof process.getuid === "function" &&
+        ((stat.mode & 0o022) !== 0 || stat.uid !== process.getuid()))
+    ) {
+      return false
+    }
+    fs.accessSync(exePath, fs.constants.X_OK)
+    return sha256File(exePath) === expectedSha256
   } catch {
     return false
   }
@@ -59,7 +70,11 @@ const DOWNLOAD_TIMEOUT_MS = 60_000
 const pendingDownloads = new Map<string, Promise<void>>()
 const pendingGenerations = new Map<string, Promise<void>>()
 
-async function downloadToFile(url: string, destination: string): Promise<void> {
+async function downloadToFile(
+  url: string,
+  destination: string,
+  expectedSha256: string,
+): Promise<void> {
   console.log("Downloading the mkcert executable...")
   // Download to a temporary file and rename it into place: spawning a
   // binary whose file descriptor is still open anywhere fails with ETXTBSY
@@ -102,6 +117,9 @@ async function downloadToFile(url: string, destination: string): Promise<void> {
     if (stat.size < MIN_EXECUTABLE_SIZE) {
       throw new Error(`Downloaded mkcert executable is too small (${stat.size} bytes)`)
     }
+    if (sha256File(tempDestination) !== expectedSha256) {
+      throw new Error("Downloaded mkcert executable failed integrity verification")
+    }
     await fs.promises.rename(tempDestination, destination)
   } catch (error) {
     await fs.promises.rm(tempDestination, { force: true })
@@ -109,10 +127,10 @@ async function downloadToFile(url: string, destination: string): Promise<void> {
   }
 }
 
-function download(url: string, destination: string): Promise<void> {
+function download(url: string, destination: string, expectedSha256: string): Promise<void> {
   const existing = pendingDownloads.get(destination)
   if (existing !== undefined) return existing
-  const promise = downloadToFile(url, destination).finally(() => {
+  const promise = downloadToFile(url, destination, expectedSha256).finally(() => {
     pendingDownloads.delete(destination)
   })
   pendingDownloads.set(destination, promise)
@@ -182,19 +200,23 @@ async function generateOnce({
   appDataPath: string
   domain: string
 }): Promise<void> {
+  const directory = path.resolve(appDataPath)
   console.info("Generating certificates...")
-  console.log(`Certificates path: ${appDataPath}. Never modify nor share this files.`)
-  if (!fs.existsSync(appDataPath)) fs.mkdirSync(appDataPath, { recursive: true })
-  const url = `https://github.com/FiloSottile/mkcert/releases/download/${MKCERT_VERSION}/`
-  const exe = getExe()
-  const exePath = path.join(appDataPath, exe)
-  const cached = isValidCachedExecutable(exePath)
+  console.log(`Certificates path: ${directory}. Never modify nor share this files.`)
+  if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true })
+  const binary = getBinary()
+  const exePath = path.join(directory, binary.name)
+  const cached = isValidCachedExecutable(exePath, binary.sha256)
   if (!cached) {
     if (fs.existsSync(exePath)) fs.rmSync(exePath, { force: true })
-    await download(url + exe, exePath)
-    await fs.promises.chmod(exePath, 0o755)
+    const { repository, version } = mkcertRelease
+    await download(
+      `${repository}/releases/download/${version}/${binary.name}`,
+      exePath,
+      binary.sha256,
+    )
   }
-  await runMkcert({ appDataPath, exe, domain })
+  await runMkcert({ appDataPath: directory, exe: binary.name, domain })
   console.log("Certificates generated, installed and trusted. Ready to go!")
 }
 
@@ -215,6 +237,13 @@ export function generate({
   return promise
 }
 
+function readCertificatePair(certPath: string, domain: string): CertificatePair {
+  return {
+    key: fs.readFileSync(path.join(certPath, `${domain}.key`)),
+    cert: fs.readFileSync(path.join(certPath, `${domain}.crt`)),
+  }
+}
+
 export async function getCerts({
   domain = DEFAULT_DOMAIN,
   certPath = DEFAULT_CERT_PATH,
@@ -224,25 +253,27 @@ export async function getCerts({
   certPath?: string
   reinstall?: boolean
 } = {}): Promise<CertificatePair> {
-  if (reinstall || !fs.existsSync(path.join(certPath, getExe())))
+  if (reinstall) {
     await generate({ appDataPath: certPath, domain })
+    return readCertificatePair(certPath, domain)
+  }
   try {
-    return {
-      key: fs.readFileSync(path.join(certPath, `${domain}.key`)),
-      cert: fs.readFileSync(path.join(certPath, `${domain}.crt`)),
-    }
+    return readCertificatePair(certPath, domain)
   } catch {
-    if (certPath !== DEFAULT_CERT_PATH) {
+    let executableExists = false
+    try {
+      executableExists = fs.existsSync(path.join(certPath, getBinary().name))
+    } catch {
+      executableExists = false
+    }
+    if (certPath !== DEFAULT_CERT_PATH && executableExists) {
       console.error(
         `Cannot find localhost.key and localhost.crt in the specified path: ${certPath}`,
       )
       throw new Error(`Certificates are missing from the specified path: ${certPath}`)
     }
-    await generate({ appDataPath: DEFAULT_CERT_PATH, domain })
-    return {
-      key: fs.readFileSync(path.join(DEFAULT_CERT_PATH, `${domain}.key`)),
-      cert: fs.readFileSync(path.join(DEFAULT_CERT_PATH, `${domain}.crt`)),
-    }
+    await generate({ appDataPath: certPath, domain })
+    return readCertificatePair(certPath, domain)
   }
 }
 
