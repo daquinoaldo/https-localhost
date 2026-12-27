@@ -27,6 +27,15 @@ void describe("certs", { timeout: 300000 }, () => {
     await generate()
   })
 
+  void it("handles concurrent generation for the same destination", async () => {
+    const customCertPath = "test/custom-folder"
+    await Promise.all([
+      generate({ appDataPath: customCertPath }),
+      generate({ appDataPath: customCertPath }),
+    ])
+    remove(customCertPath)
+  })
+
   void it("provides the certificate", async () => {
     const env = getEnv()
     const appCerts = await getCerts({
