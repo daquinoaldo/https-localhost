@@ -84,7 +84,6 @@ function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse)
   try {
     const fallback = confine(staticPath, path.join(staticPath, DEFAULT_404))
     if (fallback === null) throw new Error("404 page is outside the static root")
-    if (!fs.statSync(fallback).isFile()) throw new Error("404 page is not a file")
     fd = fs.openSync(fallback, "r")
     if (!fs.fstatSync(fd).isFile()) throw new Error("404 page is not a file")
     const content = req.method === "HEAD" ? undefined : fs.readFileSync(fd)
