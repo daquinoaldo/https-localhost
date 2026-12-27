@@ -172,12 +172,31 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
     }
   })
 
-  void it("includes access-control-allow-origin header", async () => {
+  void it("does not enable CORS headers by default", async () => {
     app = createServer()
     await app.serve("test/fixtures", HTTPS_PORT)
 
     const res = await makeRequest("/static.html")
+    assert.strictEqual(res.headers["access-control-allow-origin"], undefined)
+  })
+
+  void it("enables CORS headers when opted in", async () => {
+    app = createServer({ cors: true })
+    await app.serve("test/fixtures", HTTPS_PORT)
+
+    const res = await makeRequest("/static.html")
     assert.strictEqual(res.headers["access-control-allow-origin"], "*")
+  })
+
+  void it("binds to loopback by default", async () => {
+    app = createServer()
+    const server = await app.listen(0)
+    const address = server.address()
+    assert(address !== null && typeof address === "object")
+    assert.ok(
+      address.address === "127.0.0.1" || address.address === "::1",
+      `expected loopback bind, got ${address.address}`,
+    )
   })
 
   void it("doesn't crash on 404", async () => {

@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream"
 
 import { applyCors } from "./cors.ts"
 
-export function createRouter(): {
+export function createRouter({ cors = false }: { cors?: boolean } = {}): {
   handleRequest: RequestListener
   setProxyHandler: (handler: RequestListener | undefined) => void
   setProxyUpgradeHandler: (
@@ -16,7 +16,7 @@ export function createRouter(): {
   let staticHandler: RequestListener | undefined
 
   function handleRequest(req: IncomingMessage, res: ServerResponse): void {
-    if (applyCors(req, res)) return
+    if (applyCors(req, res, cors)) return
     if (proxyHandler !== undefined) {
       proxyHandler(req, res)
       return

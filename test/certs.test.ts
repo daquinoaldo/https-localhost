@@ -76,10 +76,25 @@ void describe("certs", { timeout: 300000 }, () => {
       const certs = await getCerts({ certPath: customCertPath })
       assert.strictEqual(certs.key.toString(), "KEY")
       assert.strictEqual(certs.cert.toString(), "CERT")
-      assert.strictEqual(fs.existsSync(path.join(customCertPath, "mkcert")), false)
+      assert.deepStrictEqual(fs.readdirSync(customCertPath).sort(), [
+        "localhost.crt",
+        "localhost.key",
+      ])
     } finally {
       fs.rmSync(customCertPath, { recursive: true, force: true })
     }
+  })
+
+  void it("rejects a download that does not match the pinned checksum", async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-mkcert-"))
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+    const fetch = t.mock.method(globalThis, "fetch", async () => {
+      return new Response(new Uint8Array(1024 * 1024))
+    })
+
+    await assert.rejects(generate({ appDataPath: directory }), /failed integrity verification/u)
+    assert.strictEqual(fetch.mock.callCount(), 1)
+    assert.deepStrictEqual(fs.readdirSync(directory), [])
   })
 
   void it("crashes if certs do not exist in custom folder", async () => {

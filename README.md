@@ -8,6 +8,8 @@ Certificates support macOS, Linux and Windows. [The full list of supported root 
 
 ## Install and use standalone
 
+Requires Node.js 24 or newer.
+
 ```sh
 # install
 npm i -g https-localhost
@@ -23,6 +25,8 @@ Usage notes:
 - CLI flags override environment variables:
   - `-p, --port <port>`: port to listen on (`PORT`)
   - `-H, --host <host>`: domain for the certificate (`HOST`)
+  - `--bind <address>`: address to bind, loopback by default (`BIND`)
+  - `--cors`: enable permissive CORS headers (`CORS`)
   - `--cert-path <path>`: custom certificate directory (`CERT_PATH`)
   - `--reinstall`: force certificate re-generation (`REINSTALL=true`)
   - `--proxy <url>`: proxy all requests to the given http(s) URL (`PROXY_TARGET`)
@@ -64,7 +68,7 @@ const certs = await getCerts()
 https.createServer(certs, (_, res) => res.end("Hello, world!")).listen(443)
 ```
 
-Uninstalling the npm package removes the generated certificates automatically.
+Uninstalling the npm package does not remove generated certificates or the mkcert CA. Before uninstalling, remove them with `node node_modules/https-localhost/dist/esm/certs-cli.js -u`.
 
 ## Troubleshooting
 

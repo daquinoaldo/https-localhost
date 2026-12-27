@@ -52,6 +52,66 @@ void describe("cli", () => {
     assert.ok(stderr.includes("mutually exclusive"))
   })
 
+  void it("reports invalid arguments without a stack trace", async () => {
+    const proc = spawn("node", [cliPath, "--unknown-flag"], {
+      env: currentEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+
+    let stderr = ""
+    const [code] = await new Promise<[number | null]>((resolve, reject) => {
+      proc.stderr.on("data", (data: Buffer) => {
+        stderr += data.toString()
+      })
+      proc.on("close", code => resolve([code]))
+      proc.on("error", reject)
+    })
+
+    assert.strictEqual(code, 1)
+    assert.match(stderr, /Invalid arguments/u)
+    assert.doesNotMatch(stderr, /at .*\.js:/u)
+  })
+
+  void it("rejects extra static paths", async () => {
+    const proc = spawn("node", [cliPath, "first-path", "second-path"], {
+      env: currentEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+
+    let stderr = ""
+    const [code] = await new Promise<[number | null]>((resolve, reject) => {
+      proc.stderr.on("data", (data: Buffer) => {
+        stderr += data.toString()
+      })
+      proc.on("close", code => resolve([code]))
+      proc.on("error", reject)
+    })
+
+    assert.strictEqual(code, 1)
+    assert.match(stderr, /only one static path/u)
+  })
+
+  void it("rejects a static path when PROXY_TARGET is set", async () => {
+    const env = currentEnv()
+    env["PROXY_TARGET"] = "http://localhost:3000"
+    const proc = spawn("node", [cliPath, "some-path"], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+
+    let stderr = ""
+    const [code] = await new Promise<[number | null]>((resolve, reject) => {
+      proc.stderr.on("data", (data: Buffer) => {
+        stderr += data.toString()
+      })
+      proc.on("close", code => resolve([code]))
+      proc.on("error", reject)
+    })
+
+    assert.strictEqual(code, 1)
+    assert.match(stderr, /PROXY_TARGET and a static path/u)
+  })
+
   void it("prints help when --help is passed", async () => {
     const proc = spawn("node", [cliPath, "--help"], {
       env: currentEnv(),

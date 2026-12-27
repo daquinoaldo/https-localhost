@@ -20,6 +20,8 @@ void describe("env", () => {
     const env = getEnv()
     assert.strictEqual(env.PORT, 443)
     assert.strictEqual(env.HOST, "localhost")
+    assert.strictEqual(env.BIND, "localhost")
+    assert.strictEqual(env.CORS, false)
     assert.strictEqual(env.CERT_PATH, undefined)
     assert.strictEqual(env.REINSTALL, false)
   })
@@ -27,12 +29,16 @@ void describe("env", () => {
   void it("reads values from process.env", () => {
     process.env["PORT"] = "8443"
     process.env["HOST"] = "test.local"
+    process.env["BIND"] = "0.0.0.0"
+    process.env["CORS"] = "true"
     process.env["CERT_PATH"] = "/custom/path"
     process.env["REINSTALL"] = "true"
 
     const env = getEnv()
     assert.strictEqual(env.PORT, 8443)
     assert.strictEqual(env.HOST, "test.local")
+    assert.strictEqual(env.BIND, "0.0.0.0")
+    assert.strictEqual(env.CORS, true)
     assert.strictEqual(env.CERT_PATH, "/custom/path")
     assert.strictEqual(env.REINSTALL, true)
   })
@@ -47,6 +53,7 @@ void describe("env", () => {
     assert.throws(() => envSchema.parse({ PORT: "invalid" }))
     assert.throws(() => envSchema.parse({ PORT: 0 }))
     assert.throws(() => envSchema.parse({ PORT: 70000 }))
+    assert.throws(() => envSchema.parse({ PORT: 443.5 }))
   })
 
   void it("rejects invalid proxy targets", () => {

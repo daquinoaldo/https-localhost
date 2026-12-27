@@ -21,6 +21,7 @@ async function runCertsCli(): Promise<void> {
     await generate()
   } catch (error: unknown) {
     console.error(`\nExec error: ${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 1
   }
 }
 

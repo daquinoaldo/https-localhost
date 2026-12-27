@@ -6,8 +6,8 @@ import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 
 import { getAppDataPath } from "./app-data-path.ts"
+import mkcertRelease from "./mkcert-release.ts"
 
-const MKCERT_VERSION = "v1.4.4"
 const DEFAULT_CERT_PATH = getAppDataPath("https-localhost")
 const DEFAULT_DOMAIN = "localhost"
 
@@ -16,39 +16,9 @@ export type CertificatePair = {
   cert: Buffer
 }
 
-const MKCERT_BINARIES: Record<string, { name: string; sha256: string }> = {
-  "darwin-arm64": {
-    name: `mkcert-${MKCERT_VERSION}-darwin-arm64`,
-    sha256: "c8af0df44bce04359794dad8ea28d750437411d632748049d08644ffb66a60c6",
-  },
-  "darwin-x64": {
-    name: `mkcert-${MKCERT_VERSION}-darwin-amd64`,
-    sha256: "a32dfab51f1845d51e810db8e47dcf0e6b51ae3422426514bf5a2b8302e97d4e",
-  },
-  "linux-arm": {
-    name: `mkcert-${MKCERT_VERSION}-linux-arm`,
-    sha256: "2f22ff62dfc13357e147e027117724e7ce1ff810e30d2b061b05b668ecb4f1d7",
-  },
-  "linux-arm64": {
-    name: `mkcert-${MKCERT_VERSION}-linux-arm64`,
-    sha256: "b98f2cc69fd9147fe4d405d859c57504571adec0d3611c3eefd04107c7ac00d0",
-  },
-  "linux-x64": {
-    name: `mkcert-${MKCERT_VERSION}-linux-amd64`,
-    sha256: "6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52",
-  },
-  "win32-arm64": {
-    name: `mkcert-${MKCERT_VERSION}-windows-arm64.exe`,
-    sha256: "793747256c562622d40127c8080df26add2fb44c50906ce9db63b42a5280582e",
-  },
-  "win32-x64": {
-    name: `mkcert-${MKCERT_VERSION}-windows-amd64.exe`,
-    sha256: "d2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398",
-  },
-}
-
 function getBinary(): { name: string; sha256: string } {
-  const binary = MKCERT_BINARIES[`${process.platform}-${process.arch}`]
+  const assets: Readonly<Record<string, { name: string; sha256: string }>> = mkcertRelease.assets
+  const binary = assets[`${process.platform}-${process.arch}`]
   if (binary === undefined) {
     throw new Error(
       "Cannot generate the localhost certificate on your platform " +
@@ -84,8 +54,8 @@ function isValidCachedExecutable(exePath: string, expectedSha256: string): boole
     if (
       !stat.isFile() ||
       stat.size < MIN_EXECUTABLE_SIZE ||
-      (stat.mode & 0o022) !== 0 ||
-      (typeof process.getuid === "function" && stat.uid !== process.getuid())
+      (typeof process.getuid === "function" &&
+        ((stat.mode & 0o022) !== 0 || stat.uid !== process.getuid()))
     ) {
       return false
     }
@@ -234,14 +204,17 @@ async function generateOnce({
   console.info("Generating certificates...")
   console.log(`Certificates path: ${directory}. Never modify nor share this files.`)
   if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true })
-  const url = `https://github.com/FiloSottile/mkcert/releases/download/${MKCERT_VERSION}/`
   const binary = getBinary()
   const exePath = path.join(directory, binary.name)
   const cached = isValidCachedExecutable(exePath, binary.sha256)
   if (!cached) {
     if (fs.existsSync(exePath)) fs.rmSync(exePath, { force: true })
-    await download(url + binary.name, exePath, binary.sha256)
-    await fs.promises.chmod(exePath, 0o700)
+    const { repository, version } = mkcertRelease
+    await download(
+      `${repository}/releases/download/${version}/${binary.name}`,
+      exePath,
+      binary.sha256,
+    )
   }
   await runMkcert({ appDataPath: directory, exe: binary.name, domain })
   console.log("Certificates generated, installed and trusted. Ready to go!")

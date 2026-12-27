@@ -1,8 +1,10 @@
 import { z } from "zod"
 
 export const envSchema = z.object({
-  PORT: z.coerce.number().min(1).max(65535).default(443),
+  PORT: z.coerce.number().int().min(1).max(65535).default(443),
   HOST: z.string().default("localhost"),
+  BIND: z.string().default("localhost"),
+  CORS: z.union([z.boolean(), z.string().transform(v => v === "true" || v === "1")]).default(false),
   CERT_PATH: z.string().optional(),
   REINSTALL: z
     .union([z.boolean(), z.string().transform(v => v === "true" || v === "1")])
