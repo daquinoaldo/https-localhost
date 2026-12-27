@@ -82,15 +82,23 @@ void describe("edge cases", { timeout: 300000 }, () => {
     assert.match(stdout, /STATUS:(400|403|404)/)
   })
 
-  void it("returns 304 for if-modified-since alone when fresh", async () => {
+  void it("serves fresh content despite if-modified-since", async () => {
     app = createServer()
     await app.serve(FIXTURES, HTTPS_PORT)
-    const first = await makeRequest("/static.html")
-    assert.strictEqual(first.statusCode, 200)
     const res = await makeRequest("/static.html", true, HTTPS_PORT, {
       "if-modified-since": "Wed, 21 Oct 2099 07:28:00 GMT",
     })
-    assert.strictEqual(res.statusCode, 304)
+    assert.strictEqual(res.statusCode, 200)
+    assert.strictEqual(res.headers["cache-control"], "no-store")
+  })
+
+  void it("does not send a body for HEAD requests", async () => {
+    app = createServer()
+    await app.serve(FIXTURES, HTTPS_PORT)
+    const res = await makeRequest("/static.html", true, HTTPS_PORT, {}, "HEAD")
+    assert.strictEqual(res.statusCode, 200)
+    assert.strictEqual(res.data, "")
+    assert.ok(Number(res.headers["content-length"]) > 0)
   })
 
   void it("closes the client connection when the upstream dies mid-response", async () => {

@@ -60,21 +60,20 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
     assert.match(String(res.headers["content-type"]), /^text\/html/u)
   })
 
-  void it("supports conditional requests with etag", async () => {
+  void it("disables caching with no-store", async () => {
     app = createServer()
     await app.serve("test/fixtures", HTTPS_PORT)
 
-    const first = await makeRequest("/static.html")
-    const { etag, "last-modified": lastModified } = first.headers
-    assert.ok(etag !== undefined, "expected an ETag header")
-    assert.ok(lastModified !== undefined, "expected a Last-Modified header")
-    assert.strictEqual(first.headers["accept-ranges"], "bytes")
+    const res = await makeRequest("/static.html")
+    assert.strictEqual(res.statusCode, 200)
+    assert.strictEqual(res.headers["cache-control"], "no-store")
+    assert.strictEqual(res.headers["etag"], undefined)
+    assert.strictEqual(res.headers["last-modified"], undefined)
 
-    const cached = await makeRequest("/static.html", true, HTTPS_PORT, {
-      "if-none-match": String(etag),
+    const revalidated = await makeRequest("/static.html", true, HTTPS_PORT, {
+      "if-none-match": '"stale"',
     })
-    assert.strictEqual(cached.statusCode, 304)
-    assert.strictEqual(cached.data, "")
+    assert.strictEqual(revalidated.statusCode, 200)
   })
 
   void it("supports range requests", async () => {
@@ -278,6 +277,79 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
       fs.rmSync(outsideDir, { recursive: true, force: true })
       fs.rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  void it("does not serve dotfiles below the static root", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-static-"))
+    try {
+      fs.writeFileSync(path.join(root, ".env"), "SECRET")
+      fs.writeFileSync(path.join(root, "index.html"), "home")
+      app = createServer()
+      await app.serve(root, HTTPS_PORT)
+
+      const hidden = await makeRequest("/.env")
+      assert.strictEqual(hidden.statusCode, 404)
+      assert.notStrictEqual(hidden.data, "SECRET")
+
+      const index = await makeRequest("/")
+      assert.strictEqual(index.statusCode, 200)
+      assert.strictEqual(index.data, "home")
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  void it("returns 404 for a directory named index.html", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-static-"))
+    try {
+      fs.mkdirSync(path.join(root, "sub", "index.html"), { recursive: true })
+      app = createServer()
+      await app.serve(root, HTTPS_PORT)
+
+      const res = await makeRequest("/sub/")
+      assert.strictEqual(res.statusCode, 404)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  void it("returns 416 for a range request on an empty file", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-static-"))
+    try {
+      fs.writeFileSync(path.join(root, "empty.txt"), "")
+      app = createServer()
+      await app.serve(root, HTTPS_PORT)
+
+      const res = await makeRequest("/empty.txt", true, HTTPS_PORT, { range: "bytes=-4" })
+      assert.strictEqual(res.statusCode, 416)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  void it("rejects a second start while listening", async () => {
+    app = createServer()
+    await app.serve("test/fixtures", HTTPS_PORT)
+
+    await assert.rejects(
+      app.proxy("http://localhost:3000", HTTPS_PORT),
+      /already starting or listening/u,
+    )
+  })
+
+  void it("rejects concurrent starts", async () => {
+    app = createServer()
+    const first = app.serve("test/fixtures", HTTPS_PORT)
+    const second = app.serve("test/fixtures", HTTPS_PORT)
+    await assert.rejects(second, /already starting or listening/u)
+    await first
+  })
+
+  void it("rejects a second redirect start", async () => {
+    app = createServer()
+    await app.redirect(HTTP_PORT, HTTPS_PORT)
+
+    await assert.rejects(app.redirect(HTTP_PORT, HTTPS_PORT), /already starting or listening/u)
   })
 
   void it("doesn't install an uncaughtException handler when imported", async () => {

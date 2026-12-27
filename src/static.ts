@@ -27,7 +27,18 @@ function sanitize(staticPath: string, urlPath: string): string | null {
   return resolved
 }
 
+function hasHiddenSegment(staticPath: string, target: string): boolean {
+  const relative = path.relative(path.resolve(staticPath), target)
+  return (
+    relative !== "" &&
+    !relative.startsWith(`..${path.sep}`) &&
+    relative !== ".." &&
+    relative.split(path.sep).some(segment => segment.startsWith("."))
+  )
+}
+
 function parseRange(header: string, size: number): { start: number; end: number } | null {
+  if (size === 0) return null
   const trimmed = header.trim()
   // Multi-range requests are answered with the full representation (RFC 9110
   // §14.2 allows a server to ignore Range).
@@ -45,23 +56,6 @@ function parseRange(header: string, size: number): { start: number; end: number 
   return { start, end }
 }
 
-function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse): void {
-  try {
-    const fallback = confine(staticPath, path.join(staticPath, DEFAULT_404))
-    if (fallback === null) throw new Error("404 page is outside the static root")
-    const content = fs.readFileSync(fallback)
-    res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" })
-    if (req.method === "HEAD") {
-      res.end()
-      return
-    }
-    res.end(content)
-  } catch {
-    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" })
-    res.end("Not found.")
-  }
-}
-
 // The lexical sanitize() check does not catch symlinks pointing outside the
 // static root. After resolving the real path, verify it still lives beneath
 // the (real) root; otherwise attackers able to plant a symlink in the served
@@ -77,59 +71,99 @@ function confine(root: string, target: string): string | null {
   }
 }
 
-function serveFile(
-  target: string,
-  req: IncomingMessage,
-  res: ServerResponse,
-  range: { start: number; end: number } | null,
-): void {
-  // Open first, then fstat the descriptor: stat and read refer to the same
-  // open file, so the metadata cannot drift from the content between the
-  // check and the read (TOCTOU).
-  const fd = fs.openSync(target, "r")
+function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse): void {
+  let fd: number | undefined
   try {
-    const stat = fs.fstatSync(fd)
-    const etag = `"${stat.size.toString(16)}-${stat.mtimeMs.toString(16)}"`
-    res.setHeader("ETag", etag)
-    res.setHeader("Last-Modified", stat.mtime.toUTCString())
-    res.setHeader("Accept-Ranges", "bytes")
-
-    const ifNoneMatch = req.headers["if-none-match"]
-    if (
-      ifNoneMatch?.split(",").some(tag => tag.trim() === etag || tag.trim() === `W/${etag}`) ===
-      true
-    ) {
-      res.writeHead(304)
-      res.end()
-      return
-    }
-    const ifModifiedSince = req.headers["if-modified-since"]
-    if (ifModifiedSince !== undefined && !Number.isNaN(new Date(ifModifiedSince).getTime())) {
-      if (stat.mtime <= new Date(ifModifiedSince)) {
-        res.writeHead(304)
-        res.end()
-        return
-      }
-    }
-
-    const { size } = stat
-    const content = fs.readFileSync(fd)
-    const body = range === null ? content : content.subarray(range.start, range.end + 1)
-    res.writeHead(
-      range === null ? 200 : 206,
-      Object.assign(
-        {
-          "Content-Type": mime(target),
-          "Content-Length": range === null ? size : range.end - range.start + 1,
-        },
-        range === null ? {} : { "Content-Range": `bytes ${range.start}-${range.end}/${size}` },
-      ),
-    )
+    const fallback = confine(staticPath, path.join(staticPath, DEFAULT_404))
+    if (fallback === null) throw new Error("404 page is outside the static root")
+    fd = fs.openSync(fallback, "r")
+    if (!fs.fstatSync(fd).isFile()) throw new Error("404 page is not a file")
+    const content = req.method === "HEAD" ? undefined : fs.readFileSync(fd)
+    res.writeHead(404, {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/html; charset=utf-8",
+    })
     if (req.method === "HEAD") {
       res.end()
       return
     }
+    res.end(content)
+  } catch {
+    res.writeHead(404, {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/plain; charset=utf-8",
+    })
+    res.end("Not found.")
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
+}
+
+function serveFile(
+  target: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+  rangeHeader: string | undefined,
+): boolean {
+  let fd: number
+  try {
+    fd = fs.openSync(target, "r")
+  } catch {
+    return false
+  }
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile()) return false
+    const { size } = stat
+    let range: { start: number; end: number } | null = null
+    if (rangeHeader !== undefined) {
+      const parsed = parseRange(rangeHeader, size)
+      if (
+        parsed === null &&
+        rangeHeader.trim().startsWith("bytes=") &&
+        !rangeHeader.includes(",")
+      ) {
+        res.writeHead(416, {
+          "Cache-Control": "no-store",
+          "Content-Range": `bytes */${size}`,
+          "Content-Type": "text/plain; charset=utf-8",
+        })
+        res.end("Range not satisfiable.")
+        return true
+      }
+      range = parsed
+    }
+    const length = range === null ? size : range.end - range.start + 1
+    let body: Buffer | undefined
+    if (req.method !== "HEAD") {
+      try {
+        body = Buffer.alloc(length)
+        let offset = 0
+        while (offset < length) {
+          const position = (range === null ? 0 : range.start) + offset
+          const read = fs.readSync(fd, body, offset, length - offset, position)
+          if (read === 0) break
+          offset += read
+        }
+        body = body.subarray(0, offset)
+      } catch {
+        return false
+      }
+    }
+    const headers: Record<string, string | number> = {
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "no-store",
+      "Content-Length": length,
+      "Content-Type": mime(target),
+    }
+    if (range !== null) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${size}`
+    res.writeHead(range === null ? 200 : 206, headers)
+    if (req.method === "HEAD") {
+      res.end()
+      return true
+    }
     res.end(body)
+    return true
   } finally {
     fs.closeSync(fd)
   }
@@ -165,64 +199,63 @@ export function createStaticHandler(staticPath: string): RequestListener {
       res.end("Forbidden.")
       return
     }
+    if (hasHiddenSegment(staticPath, filePath)) {
+      serve404(staticPath, req, res)
+      return
+    }
     let target = filePath
+    let stat: fs.Stats
     try {
-      const stat = fs.statSync(target)
-      if (stat.isDirectory()) {
-        if (!urlPath.endsWith("/")) {
-          const location = `${urlPath}/${query === "" ? "" : `?${query}`}`
-          if (!/^\/(?!\/)[\x20-\x7e]*$/u.test(location)) {
-            res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
-            res.end("Bad request.")
-            return
-          }
-          res.writeHead(301, { Location: location })
-          res.end()
-          return
-        }
-        target = path.join(target, DEFAULT_INDEX)
-      }
+      stat = fs.statSync(target)
     } catch {
       serve404(staticPath, req, res)
       return
     }
-    if (!fs.existsSync(target)) {
+    if (stat.isDirectory()) {
+      if (!urlPath.endsWith("/")) {
+        const location = `${urlPath}/${query === "" ? "" : `?${query}`}`
+        if (!/^\/(?!\/)[\x20-\x7e]*$/u.test(location)) {
+          res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
+          res.end("Bad request.")
+          return
+        }
+        res.writeHead(301, { Location: location })
+        res.end()
+        return
+      }
+      target = path.join(target, DEFAULT_INDEX)
+      try {
+        stat = fs.statSync(target)
+      } catch {
+        serve404(staticPath, req, res)
+        return
+      }
+    }
+    if (!stat.isFile()) {
       serve404(staticPath, req, res)
       return
     }
     const confined = confine(staticPath, target)
     if (confined === null) {
+      if (!fs.existsSync(target)) {
+        serve404(staticPath, req, res)
+        return
+      }
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
       res.end("Forbidden.")
       return
     }
-    target = confined
     try {
-      fs.statSync(target)
+      if (!fs.statSync(confined).isFile()) {
+        serve404(staticPath, req, res)
+        return
+      }
     } catch {
       serve404(staticPath, req, res)
       return
     }
-    let range: { start: number; end: number } | null = null
-    const rangeHeader = req.headers.range
-    if (rangeHeader !== undefined) {
-      // null means ignore the header (serve 200), not an error: malformed or
-      // unsupported (e.g. multi-range) requests get the full representation.
-      const parsed = parseRange(rangeHeader, fs.statSync(target).size)
-      if (
-        parsed === null &&
-        rangeHeader.trim().startsWith("bytes=") &&
-        !rangeHeader.includes(",")
-      ) {
-        res.writeHead(416, {
-          "Content-Range": `bytes */${fs.statSync(target).size}`,
-          "Content-Type": "text/plain; charset=utf-8",
-        })
-        res.end("Range not satisfiable.")
-        return
-      }
-      range = parsed
+    if (!serveFile(confined, req, res, req.headers.range)) {
+      if (!res.headersSent) serve404(staticPath, req, res)
     }
-    serveFile(target, req, res, range)
   }
 }

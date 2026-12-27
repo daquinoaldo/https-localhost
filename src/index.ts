@@ -1,18 +1,35 @@
 import http from "node:http"
-import type { IncomingMessage, Server } from "node:http"
+import type { IncomingMessage, RequestListener, Server } from "node:http"
 import https from "node:https"
 import type { Duplex } from "node:stream"
 
 import { getCerts } from "./certs.ts"
+import { applyCors } from "./cors.ts"
 import { createProxyHandler, createProxyUpgradeHandler } from "./proxy.ts"
-import { createRouter } from "./router.ts"
 import { createStaticHandler } from "./static.ts"
 
-async function closeServer(server: Server): Promise<void> {
-  server.closeAllConnections()
-  server.closeIdleConnections()
-  await new Promise<void>(resolve => {
-    server.close(() => resolve())
+type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void
+
+function listenServer(
+  server: Server,
+  port: number,
+  bindAddress: string,
+  onUpgrade?: UpgradeHandler,
+): Promise<Server> {
+  if (onUpgrade !== undefined) server.on("upgrade", onUpgrade)
+  return new Promise<Server>((resolve, reject) => {
+    let settled = false
+    server.on("error", error => {
+      if (!settled) {
+        settled = true
+        reject(error)
+      }
+    })
+    server.once("listening", () => {
+      settled = true
+      resolve(server)
+    })
+    server.listen(port, bindAddress)
   })
 }
 
@@ -38,77 +55,84 @@ export function createServer({
   bind?: string
   cors?: boolean
 } = {}): HttpsLocalhostApp {
-  const router = createRouter({ cors })
+  let httpsStarting = false
+  let httpStarting = false
 
-  // Listening errors (e.g. EADDRINUSE) must reject the caller's promise:
-  // without an error listener Node emits them uncaught and the promise
-  // never settles.
-  function listenWithEvents(
-    server: Server,
-    port: number,
-    bindAddress: string,
-    onUpgrade?: (req: IncomingMessage, socket: Duplex, head: Buffer) => void,
-  ): Promise<Server> {
-    server.on("error", error => {
-      server.emit("listenError", error)
-    })
-    if (onUpgrade !== undefined) server.on("upgrade", onUpgrade)
-    return new Promise<Server>((resolve, reject) => {
-      server.once("listenError", reject)
-      server.listen(port, bindAddress, () => {
-        server.removeListener("listenError", reject)
-        resolve(server)
-      })
-    })
+  function withCors(handler: RequestListener): RequestListener {
+    return (req, res) => {
+      if (applyCors(req, res, cors)) return
+      handler(req, res)
+    }
+  }
+
+  const notFound: RequestListener = (_req, res) => {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" })
+    res.end("Not found.")
   }
 
   const app: HttpsLocalhostApp = {
     async listen(port = 443) {
-      if (app.server?.listening === true) {
-        console.warn(`Server already listening, closing the previous one.`)
-        await closeServer(app.server)
-      }
-      const certs = await getCerts({ domain, certPath, reinstall })
-      const server = https.createServer(certs, router.handleRequest)
-      app.server = await listenWithEvents(server, port, bind, router.proxyUpgradeHandler)
-      console.info(`Server running on port ${port}.`)
-      return app.server
+      return startHttps(notFound, undefined, port)
     },
     async proxy(target, port = 443) {
-      router.setProxyHandler(createProxyHandler(target))
-      router.setProxyUpgradeHandler(createProxyUpgradeHandler(target))
+      const handler = createProxyHandler(target)
+      const upgradeHandler = createProxyUpgradeHandler(target)
       console.info(`Proxying to ${target}`)
-      await app.listen(port)
+      await startHttps(handler, upgradeHandler, port)
       return app
     },
     async redirect(httpPort = 80, httpsPort = 443) {
-      if (app.http?.listening === true) {
-        console.warn(`Redirect server already listening, closing the previous one.`)
-        await closeServer(app.http)
+      if (httpStarting || app.http?.listening === true) {
+        throw new Error("Redirect server is already starting or listening.")
       }
-      const server = http.createServer((req, res) => {
-        const reqHost = req.headers.host ?? domain
-        // Strip the http port from the Host without touching an unrelated
-        // occurrence (e.g. inside an IPv6 literal) and handle hosts without
-        // a port.
-        const colonIndex = reqHost.lastIndexOf(":")
-        const hasPort = colonIndex > reqHost.lastIndexOf("]")
-        const bareHost = hasPort ? reqHost.slice(0, colonIndex) : reqHost
-        res.writeHead(301, {
-          Location: `https://${bareHost}${httpsPort !== 443 ? `:${httpsPort}` : ""}${req.url ?? ""}`,
+      httpStarting = true
+      try {
+        const server = http.createServer((req, res) => {
+          const reqHost = req.headers.host ?? domain
+          // Strip the http port from the Host without touching an unrelated
+          // occurrence (e.g. inside an IPv6 literal) and handle hosts without
+          // a port.
+          const colonIndex = reqHost.lastIndexOf(":")
+          const hasPort = colonIndex > reqHost.lastIndexOf("]")
+          const bareHost = hasPort ? reqHost.slice(0, colonIndex) : reqHost
+          res.writeHead(301, {
+            Location: `https://${bareHost}${httpsPort !== 443 ? `:${httpsPort}` : ""}${req.url ?? ""}`,
+          })
+          res.end()
         })
-        res.end()
-      })
-      app.http = await listenWithEvents(server, httpPort, bind)
-      console.info("http to https redirection active.")
-      return app
+        app.http = await listenServer(server, httpPort, bind)
+        console.info("http to https redirection active.")
+        return app
+      } finally {
+        httpStarting = false
+      }
     },
     async serve(staticPath = process.cwd(), port = 443) {
-      router.setStaticHandler(createStaticHandler(staticPath))
+      const handler = createStaticHandler(staticPath)
       console.info(`Serving static path: ${staticPath}`)
-      await app.listen(port)
+      await startHttps(handler, undefined, port)
       return app
     },
+  }
+
+  async function startHttps(
+    handler: RequestListener,
+    onUpgrade: UpgradeHandler | undefined,
+    port: number,
+  ): Promise<Server> {
+    if (httpsStarting || app.server?.listening === true) {
+      throw new Error("HTTPS server is already starting or listening.")
+    }
+    httpsStarting = true
+    try {
+      const certs = await getCerts({ domain, certPath, reinstall })
+      const server = https.createServer(certs, withCors(handler))
+      app.server = await listenServer(server, port, bind, onUpgrade)
+      console.info(`Server running on port ${port}.`)
+      return app.server
+    } finally {
+      httpsStarting = false
+    }
   }
 
   return app
