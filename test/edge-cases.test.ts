@@ -4,9 +4,15 @@ import http from "node:http"
 import https from "node:https"
 import { afterEach, describe, it } from "node:test"
 
-import createServer from "../src/index.ts"
 import type { HttpsLocalhostApp } from "../src/index.ts"
-import { closeServer, getRootCA, HTTPS_PORT, makeRequest } from "./helpers.ts"
+import {
+  closeServer,
+  createServer,
+  getRootCA,
+  HTTPS_PORT,
+  makeRequest,
+  TEST_CERT_PATH,
+} from "./helpers.ts"
 
 const FIXTURES = "test/fixtures"
 
@@ -25,15 +31,22 @@ void describe("edge cases", { timeout: 300000 }, () => {
   function spawnScenario(scenario: string): Promise<{ code: number | null; stdout: string }> {
     const script = `
       import { createServer } from "./src/index.ts"
+      import fs from "node:fs"
       import https from "node:https"
       process.on("uncaughtException", err => {
         console.log("CRASH:" + (err.code ?? err.name))
         process.exit(42)
       })
-      const app = createServer()
+      const app = createServer({ certPath: "${TEST_CERT_PATH}" })
       await app.serve("${FIXTURES}", 15443)
       const req = https.request(
-        { host: "localhost", port: 15443, path: process.env["SCENARIO_PATH"], agent: false },
+        {
+          host: "localhost",
+          port: 15443,
+          path: process.env["SCENARIO_PATH"],
+          agent: false,
+          ca: fs.readFileSync("${TEST_CERT_PATH}/localhost.crt"),
+        },
         res => {
           console.log("STATUS:" + res.statusCode)
           res.resume()
@@ -44,7 +57,7 @@ void describe("edge cases", { timeout: 300000 }, () => {
       req.end()
     `
     return new Promise(resolve => {
-      const proc = spawn("node", ["--use-system-ca", "--eval", script], {
+      const proc = spawn("node", ["--eval", script], {
         cwd: new URL("..", import.meta.url).pathname,
         env: { ...process.env, SCENARIO_PATH: scenario },
         stdio: ["ignore", "pipe", "pipe"],

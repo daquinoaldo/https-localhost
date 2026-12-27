@@ -4,10 +4,8 @@ import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, it } from "node:test"
 
-import { generate, remove } from "../src/certs.ts"
-import createServer from "../src/index.ts"
 import type { HttpsLocalhostApp } from "../src/index.ts"
-import { closeServer, HTTP_PORT, HTTPS_PORT, makeRequest } from "./helpers.ts"
+import { closeServer, createServer, HTTP_PORT, HTTPS_PORT, makeRequest } from "./helpers.ts"
 
 let app: HttpsLocalhostApp = createServer()
 
@@ -16,48 +14,41 @@ void describe("index (createServer)", { timeout: 300000 }, () => {
     await closeServer(app.server)
     await closeServer(app.http)
     app.http = undefined
-    remove("test/custom-folder")
-    remove("test/custom folder")
     delete process.env["CERT_PATH"]
     delete process.env["HOST"]
     delete process.env["PORT"]
   })
 
-  void it("can install certs at first run", async () => {
-    remove()
-
-    app = createServer()
-    await app.serve("test/fixtures", HTTPS_PORT)
-
-    const res = await makeRequest("/static.html", true, HTTPS_PORT)
-    assert.strictEqual(res.statusCode, 200)
-  })
-
-  void it("can be installed in custom folder", async () => {
-    app = createServer({ certPath: "test/custom-folder" })
-    await app.serve("test/fixtures", HTTPS_PORT)
-
-    const res = await makeRequest("/static.html", true, HTTPS_PORT)
-    assert.strictEqual(res.statusCode, 200)
-  })
-
-  void it("crashes if certs are missing in custom folder", async () => {
-    const customCertPath = "test/custom-folder"
-    await generate({ appDataPath: customCertPath })
-    fs.unlinkSync("test/custom-folder/localhost.crt")
-    fs.unlinkSync("test/custom-folder/localhost.key")
-
-    app = createServer({ certPath: customCertPath })
-    await assert.rejects(app.listen(HTTPS_PORT), /Certificates are missing/u)
-    remove(customCertPath)
+  void it("rejects missing certificates in a custom folder without creating them", async () => {
+    const customCertPath = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost-missing-"))
+    try {
+      app = createServer({ certPath: customCertPath })
+      await assert.rejects(app.listen(HTTPS_PORT), /Certificates are missing/u)
+      assert.deepStrictEqual(fs.readdirSync(customCertPath), [])
+    } finally {
+      fs.rmSync(customCertPath, { recursive: true, force: true })
+    }
   })
 
   void it("supports certPath with spaces", async () => {
-    app = createServer({ certPath: "test/custom folder" })
-    await app.serve("test/fixtures", HTTPS_PORT)
+    const customCertPath = fs.mkdtempSync(path.join(os.tmpdir(), "https-localhost cert-"))
+    try {
+      fs.copyFileSync(
+        path.join("test/fixtures/certs", "localhost.crt"),
+        path.join(customCertPath, "localhost.crt"),
+      )
+      fs.copyFileSync(
+        path.join("test/fixtures/certs", "localhost.key"),
+        path.join(customCertPath, "localhost.key"),
+      )
+      app = createServer({ certPath: customCertPath })
+      await app.serve("test/fixtures", HTTPS_PORT)
 
-    const res = await makeRequest("/static.html", true, HTTPS_PORT)
-    assert.strictEqual(res.statusCode, 200)
+      const res = await makeRequest("/static.html", true, HTTPS_PORT)
+      assert.strictEqual(res.statusCode, 200)
+    } finally {
+      fs.rmSync(customCertPath, { recursive: true, force: true })
+    }
   })
 
   void it("serves static files from custom path", async () => {

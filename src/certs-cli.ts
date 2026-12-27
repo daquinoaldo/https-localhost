@@ -14,7 +14,9 @@ const parsedArgs = parseArgs({
 async function runCertsCli(): Promise<void> {
   if (parsedArgs.values.uninstall === true) {
     remove()
-    console.info("Certificates removed.")
+    console.info(
+      "Generated certificates and cached mkcert binary removed. The mkcert CA was left untouched.",
+    )
     return
   }
   try {

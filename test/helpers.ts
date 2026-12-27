@@ -1,14 +1,19 @@
-import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
 import type { IncomingMessage, Server } from "node:http"
 import https from "node:https"
 import path from "node:path"
 
-import { getAppDataPath } from "../src/app-data-path.ts"
+import createApp from "../src/index.ts"
+import type { HttpsLocalhostApp } from "../src/index.ts"
 
 export const HTTPS_PORT = 4443
 export const HTTP_PORT = 8080
+export const TEST_CERT_PATH = "test/fixtures/certs"
+
+export function createServer(options: Parameters<typeof createApp>[0] = {}): HttpsLocalhostApp {
+  return createApp({ certPath: TEST_CERT_PATH, ...options })
+}
 
 export function currentEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
@@ -18,21 +23,8 @@ export function currentEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-export function getRootCA(): Buffer | undefined {
-  try {
-    const certDir = getAppDataPath("https-localhost")
-    const files = fs.readdirSync(certDir)
-    const exe = files.find(file => file.startsWith("mkcert"))
-    if (exe === undefined) return undefined
-    const caRoot = execFileSync(path.join(certDir, exe), ["-CAROOT"]).toString().trim()
-    const rootCAPath = path.join(caRoot, "rootCA.pem")
-    if (fs.existsSync(rootCAPath)) {
-      return fs.readFileSync(rootCAPath)
-    }
-  } catch {
-    // Ignore error if CA root cannot be found yet
-  }
-  return undefined
+export function getRootCA(): Buffer {
+  return fs.readFileSync(path.join(TEST_CERT_PATH, "localhost.crt"))
 }
 
 export async function closeServer(server: Server | undefined): Promise<void> {

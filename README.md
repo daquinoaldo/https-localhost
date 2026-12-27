@@ -27,7 +27,7 @@ Usage notes:
   - `-H, --host <host>`: domain for the certificate (`HOST`)
   - `--bind <address>`: address to bind, loopback by default (`BIND`)
   - `--cors`: enable permissive CORS headers (`CORS`)
-  - `--cert-path <path>`: custom certificate directory (`CERT_PATH`)
+  - `--cert-path <path>`: read supplied `localhost.key` and `localhost.crt` from this directory (`CERT_PATH`)
   - `--reinstall`: force certificate re-generation (`REINSTALL=true`)
   - `--proxy <url>`: proxy all requests to the given http(s) URL (`PROXY_TARGET`)
   - `-h, --help`: display help
@@ -68,7 +68,7 @@ const certs = await getCerts()
 https.createServer(certs, (_, res) => res.end("Hello, world!")).listen(443)
 ```
 
-Uninstalling the npm package does not remove generated certificates or the mkcert CA. Before uninstalling, remove them with `node node_modules/https-localhost/dist/esm/certs-cli.js -u`.
+Uninstalling the npm package does not remove generated certificates or the mkcert CA. To remove package-generated certificates and the cached mkcert binary, run `node node_modules/https-localhost/dist/esm/certs-cli.js -u`. This leaves the shared mkcert CA and any unrelated files untouched. To remove the CA itself, run `mkcert -uninstall` (other projects may share it).
 
 ## Troubleshooting
 
