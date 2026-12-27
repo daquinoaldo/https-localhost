@@ -36,7 +36,7 @@ Options:
   -H, --host <host>        Host/domain for SSL cert (default: localhost or HOST env)
       --bind <address>     Address to bind (default: localhost or BIND env)
       --cors               Enable permissive CORS headers (default: CORS env)
-      --cert-path <path>   Read supplied localhost.key and localhost.crt from this directory (default: CERT_PATH env)
+      --cert-path <path>   Read supplied <host>.key and <host>.crt from this directory (default: CERT_PATH env)
       --reinstall          Force reinstall of certificates (default: REINSTALL env)
       --proxy <url>        Proxy requests to the given http(s) origin (default: PROXY_TARGET env)
   -h, --help               Display help
@@ -48,6 +48,7 @@ const staticFolder = parsedArgs.positionals[0] ?? process.cwd()
 const hasStaticPath = parsedArgs.positionals.length > 0
 
 const { port, host, bind, cors, "cert-path": certPath, reinstall, proxy } = parsedArgs.values
+const explicitPort = port !== undefined || process.env["PORT"] !== undefined
 
 if (parsedArgs.positionals.length > 1) {
   console.error("Error: only one static path is supported.")
@@ -128,7 +129,7 @@ const app = createServer({
 async function start(): Promise<void> {
   if (env.PROXY_TARGET !== undefined) await app.proxy(env.PROXY_TARGET, env.PORT)
   else await app.serve(staticFolder, env.PORT)
-  if (env.PORT === 443) await app.redirect()
+  if (env.PORT === 443 && !explicitPort) await app.redirect()
 }
 
 void start().catch(friendlyError)

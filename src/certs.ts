@@ -227,9 +227,8 @@ async function generateOnce({
       binary.sha256,
     )
   }
-  recordOwnedFiles(directory, [binary.name])
+  recordOwnedFiles(directory, [binary.name, `${domain}.crt`, `${domain}.key`])
   await runMkcert({ appDataPath: directory, exe: binary.name, domain })
-  recordOwnedFiles(directory, [`${domain}.crt`, `${domain}.key`])
   console.log("Certificates generated, installed and trusted. Ready to go!")
 }
 

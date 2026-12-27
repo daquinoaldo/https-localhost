@@ -106,12 +106,13 @@ function hasOriginSyntax(target: string): boolean {
 }
 
 export function parseProxyTarget(target: string): URL {
-  const url = new URL(target)
+  const trimmed = target.trim()
+  const url = new URL(trimmed)
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`Unsupported proxy protocol: ${url.protocol}. Use http or https.`)
   }
   if (
-    !hasOriginSyntax(target) ||
+    !hasOriginSyntax(trimmed) ||
     url.username !== "" ||
     url.password !== "" ||
     url.pathname !== "/" ||

@@ -27,7 +27,7 @@ Usage notes:
   - `-H, --host <host>`: domain for the certificate (`HOST`)
   - `--bind <address>`: address to bind, loopback by default (`BIND`)
   - `--cors`: enable permissive CORS headers (`CORS`)
-  - `--cert-path <path>`: read supplied `localhost.key` and `localhost.crt` from this directory (`CERT_PATH`)
+  - `--cert-path <path>`: read supplied `<host>.key` and `<host>.crt` from this directory (`CERT_PATH`)
   - `--reinstall`: force certificate re-generation (`REINSTALL=true`)
   - `--proxy <url>`: proxy all requests to the given http(s) origin (`PROXY_TARGET`)
   - `-h, --help`: display help

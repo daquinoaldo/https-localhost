@@ -15,11 +15,9 @@ function mime(filePath: string): string {
 }
 
 function isWithin(root: string, target: string): boolean {
-  const relative = path.relative(root, target)
-  return (
-    relative === "" ||
-    (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))
-  )
+  if (target === root) return true
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`
+  return target.startsWith(prefix)
 }
 
 function sanitize(staticPath: string, urlPath: string): string | null {
@@ -109,6 +107,7 @@ function serve404(staticPath: string, req: IncomingMessage, res: ServerResponse)
 
 function serveFile(
   target: string,
+  mimePath: string,
   req: IncomingMessage,
   res: ServerResponse,
   rangeHeader: string | undefined,
@@ -163,7 +162,7 @@ function serveFile(
       "Accept-Ranges": "bytes",
       "Cache-Control": "no-store",
       "Content-Length": length,
-      "Content-Type": mime(target),
+      "Content-Type": mime(mimePath),
     }
     if (range !== null) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${size}`
     res.writeHead(range === null ? 200 : 206, headers)
@@ -179,6 +178,7 @@ function serveFile(
 }
 
 export function createStaticHandler(staticPath: string): RequestListener {
+  const root = path.resolve(staticPath)
   return function handleStatic(req, res) {
     if (req.method === "OPTIONS") {
       res.writeHead(204)
@@ -202,14 +202,14 @@ export function createStaticHandler(staticPath: string): RequestListener {
     const queryIndex = url.indexOf("?")
     const urlPath = queryIndex === -1 ? url : url.slice(0, queryIndex)
     const querySuffix = queryIndex === -1 ? "" : url.slice(queryIndex)
-    const filePath = sanitize(staticPath, urlPath)
+    const filePath = sanitize(root, urlPath)
     if (filePath === null) {
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
       res.end("Forbidden.")
       return
     }
-    if (hasHiddenSegment(staticPath, filePath)) {
-      serve404(staticPath, req, res)
+    if (hasHiddenSegment(root, filePath)) {
+      serve404(root, req, res)
       return
     }
     let target = filePath
@@ -217,7 +217,7 @@ export function createStaticHandler(staticPath: string): RequestListener {
     try {
       stat = fs.statSync(target)
     } catch {
-      serve404(staticPath, req, res)
+      serve404(root, req, res)
       return
     }
     if (stat.isDirectory()) {
@@ -236,18 +236,18 @@ export function createStaticHandler(staticPath: string): RequestListener {
       try {
         stat = fs.statSync(target)
       } catch {
-        serve404(staticPath, req, res)
+        serve404(root, req, res)
         return
       }
     }
     if (!stat.isFile()) {
-      serve404(staticPath, req, res)
+      serve404(root, req, res)
       return
     }
-    const confined = confine(staticPath, target)
+    const confined = confine(root, target)
     if (confined === null) {
       if (!fs.existsSync(target)) {
-        serve404(staticPath, req, res)
+        serve404(root, req, res)
         return
       }
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
@@ -256,17 +256,17 @@ export function createStaticHandler(staticPath: string): RequestListener {
     }
     try {
       if (!fs.statSync(confined).isFile()) {
-        serve404(staticPath, req, res)
+        serve404(root, req, res)
         return
       }
     } catch {
-      serve404(staticPath, req, res)
+      serve404(root, req, res)
       return
     }
     const rangeHeader =
       req.method === "GET" && req.headers["if-range"] === undefined ? req.headers.range : undefined
-    if (!serveFile(confined, req, res, rangeHeader)) {
-      if (!res.headersSent) serve404(staticPath, req, res)
+    if (!serveFile(confined, target, req, res, rangeHeader)) {
+      if (!res.headersSent) serve404(root, req, res)
     }
   }
 }
