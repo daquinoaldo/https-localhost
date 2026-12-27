@@ -56,6 +56,7 @@ Alternatively, you can use the certificates in your own server:
 
 ```js
 import https from "node:https"
+
 import { getCerts } from "https-localhost/certs" // or: const { getCerts } = require("https-localhost/certs")
 
 const certs = await getCerts()
