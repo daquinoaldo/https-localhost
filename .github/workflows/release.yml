@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       upgrade:
-        description: Version action (patch, minor, major, or publish existing without bumping)
+        description: Version action (patch, minor, major, or existing to retry publishing without bumping)
         required: true
         default: patch
         type: choice
@@ -35,6 +35,7 @@ jobs:
           registry-url: https://registry.npmjs.org/
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run test:pack
 
       - name: Bump and push version
         if: inputs.upgrade != 'existing'

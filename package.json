@@ -47,27 +47,37 @@
     "types": "dist/esm/index.d.ts",
     "exports": {
       ".": {
-        "types": "./dist/esm/index.d.ts",
-        "import": "./dist/esm/index.js",
-        "require": "./dist/cjs/index.js",
-        "default": "./dist/esm/index.js"
+        "import": {
+          "types": "./dist/esm/index.d.ts",
+          "default": "./dist/esm/index.js"
+        },
+        "require": {
+          "types": "./dist/cjs/index.d.ts",
+          "default": "./dist/cjs/index.js"
+        }
       },
       "./certs": {
-        "types": "./dist/esm/certs.d.ts",
-        "import": "./dist/esm/certs.js",
-        "require": "./dist/cjs/certs.js",
-        "default": "./dist/esm/certs.js"
+        "import": {
+          "types": "./dist/esm/certs.d.ts",
+          "default": "./dist/esm/certs.js"
+        },
+        "require": {
+          "types": "./dist/cjs/certs.d.ts",
+          "default": "./dist/cjs/certs.js"
+        }
       },
       "./package.json": "./package.json"
     }
   },
   "scripts": {
-    "build": "pnpm run build:esm && pnpm run build:cjs",
+    "build": "pnpm run clean && pnpm run build:esm && pnpm run build:cjs",
     "build:esm": "tsc --project tsconfig.build.esm.json && node -e \"fs.writeFileSync('dist/esm/package.json', JSON.stringify({ type: 'module' }))\"",
     "build:cjs": "tsc --project tsconfig.build.cjs.json && node -e \"fs.writeFileSync('dist/cjs/package.json', JSON.stringify({ type: 'commonjs' }))\"",
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('.cache/tsc',{recursive:true,force:true})\"",
     "fix": "oxfmt && oxlint --fix && knip && tsc --noEmit",
     "lint": "oxfmt --check && oxlint && knip && tsc --noEmit",
     "test": "node --test-concurrency=1 --test test/*.test.ts",
+    "test:pack": "node scripts/check-pack.mjs",
     "prepack": "pnpm build",
     "preuninstall": "node dist/esm/certs-cli.js -u",
     "start": "node src/cli.ts"
@@ -87,7 +97,7 @@
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
-      "version": "^12.0.0"
+      "version": "12.31.0"
     },
     "runtime": {
       "name": "node",
@@ -97,13 +107,5 @@
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.31.0",
-  "pkg": {
-    "scripts": "*.js",
-    "targets": [
-      "node16-macos-x64",
-      "node16-linux-x64",
-      "node16-win-x64"
-    ]
-  }
+  "packageManager": "pnpm@12.31.0"
 }
