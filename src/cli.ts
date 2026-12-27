@@ -125,10 +125,10 @@ const app = createServer({
   bind: env.BIND,
   cors: env.CORS,
 })
-try {
+async function start(): Promise<void> {
   if (env.PROXY_TARGET !== undefined) await app.proxy(env.PROXY_TARGET, env.PORT)
   else await app.serve(staticFolder, env.PORT)
   if (env.PORT === 443) await app.redirect()
-} catch (error: unknown) {
-  friendlyError(error)
 }
+
+void start().catch(friendlyError)
